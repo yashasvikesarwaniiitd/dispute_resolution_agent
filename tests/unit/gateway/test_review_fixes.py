@@ -177,3 +177,27 @@ class TestLows:
             clock=FakeClock(NOW),
             ids=FakeIdGenerator(),
         )
+
+    def test_the_default_engine_is_the_active_investigator_v7_2(self) -> None:
+        """ADR 0081: the default builds with no opt-in; v3 stays; v7.3 stays inactive."""
+        from dispute_agent.app import PROMPTS_DIR, build_llm_reasoner, investigator_version
+        from dispute_agent.infra.settings import Settings
+        from dispute_agent.kernel.policy.config import PolicyConfig
+
+        default = Settings(_env_file=None)
+        assert default.reasoning_engine == "investigator"
+        assert not default.prompts_allow_inactive
+        assert investigator_version(default.reasoning_engine) == "v7.2"
+        build_llm_reasoner(
+            FakeModelGateway(),
+            settings=default,
+            policy=PolicyConfig(),
+            clock=FakeClock(NOW),
+            ids=FakeIdGenerator(),
+        )
+        prompts = PROMPTS_DIR / "case_investigator_agent"
+        status = {
+            v: (prompts / v / "meta.yaml").read_text().split("status:")[1].split()[0]
+            for v in ("v3", "v7.2", "v7.3")
+        }
+        assert status == {"v3": "active", "v7.2": "active", "v7.3": "inactive"}

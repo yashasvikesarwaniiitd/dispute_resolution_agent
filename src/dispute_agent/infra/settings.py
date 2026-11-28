@@ -118,10 +118,12 @@ class Settings(BaseSettings):
     #: `single` (one model call per round), `graph` (two passes on LangGraph, ADR 0041) or
     #: `agent` (chooses its own read-only lookups, up to four turns, ADR 0042).
     #: ADR 0059; "investigator" (the agent chooses investigation tools) and "enriched" (code runs
-    #: the look-ups, one call) are ADR 0072's; they run the investigator prompt (v7.2, inactive).
+    #: the look-ups, one call) are ADR 0072's; they run the investigator prompt (v7.2, active).
+    #: The default is "investigator" (ADR 0081); "agent" (v3) is the comparison baseline and
+    #: fallback, chosen with REASONING_ENGINE=agent.
     reasoning_engine: Literal[
         "single", "graph", "agent", "agent_v5", "investigator", "enriched", "plain"
-    ] = "agent"
+    ] = "investigator"
     #: "approved": the three approved demo sellers only (the frozen regression environment);
     #: "full": with the generated sellers (ADR 0072).
     seller_catalogue: Literal["full", "approved"] = "full"

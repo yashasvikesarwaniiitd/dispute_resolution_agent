@@ -29,7 +29,7 @@ modules:
 
   reasoning:
     enabled: true                                 # HOSTED: the AI investigator, hub first (ADR 0059)
-    adapter: llm                                  # REASONING_ENGINE=agent; rules are its fallback
+    adapter: llm                                  # investigator v7.2 by default (ADR 0081); REASONING_ENGINE=agent for v3; rules are its fallback
 
   input_screen:
     enabled: true

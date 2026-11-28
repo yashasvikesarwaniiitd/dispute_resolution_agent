@@ -1,7 +1,7 @@
 # 0078 — v7.2: code owns the parcel's own product; semantic argument checks
 
 Date: 2026-11-28
-Status: **accepted** by the owner (Improvement 4, stage 1). Prompt v7.2 is inactive, and never active in production without the owner's approval. Builds on ADR 0077.
+Status: **accepted** by the owner (Improvement 4, stage 1). Prompt v7.2 was inactive until the owner made it the synthetic demo's default engine on 2026-11-29 (ADR 0081). Builds on ADR 0077.
 
 ## Decision
 

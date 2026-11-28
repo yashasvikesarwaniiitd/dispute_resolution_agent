@@ -1,6 +1,6 @@
 name: case_investigator_agent
 version: v7.2
-status: inactive  # drafted 2026-11-28 (ADR 0078); never active in production until the owner approves.
+status: active  # drafted 2026-11-28 (ADR 0078); activated by the owner 2026-11-29 as the demo's default engine (ADR 0081).
 owner: product
 purpose: Investigate a weight dispute with the investigation tools (past shipments, scanner statistics, past disputes, parcel photo, policy), then recommend exactly one next step. Read-only tools; proposal only; code computes every amount.
 output_schema: schema.json
