@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 from dispute_agent.kernel.domain.enums import Provenance
 from dispute_agent.kernel.domain.values import UntrustedText
 from dispute_agent.kernel.policy.numbers import render_fact
+from dispute_agent.packs.weight_dispute.history import MIN_REFERENCES
 
 if TYPE_CHECKING:
     from dispute_agent.kernel.domain.evidence import ChargeAssessment, EvidenceItem
@@ -67,11 +68,20 @@ class BriefingView:
     citable_ids: frozenset[str]
 
 
-def build_view(briefing: CaseBriefing, *, reading_block: bool = False) -> BriefingView:
+def build_view(
+    briefing: CaseBriefing,
+    *,
+    reading_block: bool = False,
+    hints: bool = False,
+    hint_labels: bool = False,
+) -> BriefingView:
     """`reading_block`: show the latest seller reply's reading in the template's
     `untrusted_reply_reading` block (and not again among the untrusted evidence), for a prompt
     that has that block wired (v4, audit AUD-05). Off by default: v1-v3, v5 and the released
-    default engine keep the briefing they were evaluated on."""
+    default engine keep the briefing they were evaluated on. `hints`: show the comparison's
+    `fits_other_packaging` / `fits_other_quantity` (ADR 0076, prompt v7 on); off, every earlier
+    prompt sees the comparison exactly as before. `hint_labels` (prompt v7.1 on, ADR 0077): each
+    hint says what backs it - the box's size only, too few shipments, or history that confirms it."""
     trusted: list[dict[str, Any]] = []
     outside: list[tuple[str, str, UntrustedText]] = []
     reading = _latest_reading(briefing) if reading_block else None
@@ -89,7 +99,7 @@ def build_view(briefing: CaseBriefing, *, reading_block: bool = False) -> Briefi
             as_text = json.dumps(result.value, sort_keys=True, default=str)
             outside.append((str(item.id), result.source, _untrusted(as_text, str(item.id))))
         elif item.provenance in (Provenance.SYSTEM, Provenance.OPS):
-            trusted.append(_trusted_item(item))
+            trusted.append(_trusted_item(item, hints=hints, hint_labels=hint_labels))
         for n, text in enumerate(result.untrusted):
             outside.append((f"{item.id}.{n}", result.source, text))
 
@@ -165,16 +175,25 @@ COMPARISON_FIELDS = (
     "excluded",
     "differs_by",
 )
+#: Possible causes to test (ADR 0076), shown only to a prompt that explains them.
+HINT_FIELDS = ("fits_other_packaging", "fits_other_quantity")
 
 
-def _comparison_view(value: dict[str, Any]) -> dict[str, Any]:
+def _comparison_view(
+    value: dict[str, Any], *, hints: bool = False, hint_labels: bool = False
+) -> dict[str, Any]:
     """What the model needs to read the comparison, within MAX_TRUSTED_VALUE_CHARS.
 
     Every figure is kept; only the list of reference ids is shortened, from the end, if the
     view would not fit ("+N more" says how many were left out). Nothing else from the stored
     value is added: no outcome, no other seller, no hub finding - the value never holds them.
     """
-    view = {k: value[k] for k in COMPARISON_FIELDS if value.get(k) not in (None, {}, [])}
+    fields = COMPARISON_FIELDS + (HINT_FIELDS if hints else ())
+    view = {k: value[k] for k in fields if value.get(k) not in (None, {}, [])}
+    if hints and hint_labels:
+        for key in HINT_FIELDS:
+            if view.get(key):
+                view[key] = [entry | {"evidence": _backing(entry)} for entry in view[key]]
     refs = [str(r) for r in value.get("reference_refs") or []]
     for keep in range(len(refs), -1, -1):
         shown = refs[:keep] + ([f"+{len(refs) - keep} more"] if keep < len(refs) else [])
@@ -200,10 +219,22 @@ LABELS = {
 }
 
 
-def _trusted_item(item: EvidenceItem) -> dict[str, Any]:
+def _backing(entry: dict[str, Any]) -> str:
+    """What backs a hint (ADR 0077): compatibility is not confirmation. Code's words, never the
+    model's: "size_only" (the box fits; this product never shipped in it), "too_few_shipments"
+    (fewer than MIN_REFERENCES of this product in it), "confirmed_by_history"."""
+    shipments = int(entry.get("shipments") or 0)
+    if shipments == 0:
+        return "size_only"
+    return "confirmed_by_history" if shipments >= MIN_REFERENCES else "too_few_shipments"
+
+
+def _trusted_item(
+    item: EvidenceItem, *, hints: bool = False, hint_labels: bool = False
+) -> dict[str, Any]:
     value: Any = item.result.value
     if item.result.requirement_key == COMPARABLE_KEY and isinstance(value, dict):
-        value = _comparison_view(value)
+        value = _comparison_view(value, hints=hints, hint_labels=hint_labels)
     if value is not None:
         rendered = json.dumps(value, sort_keys=True, default=str)
         if len(rendered) > MAX_TRUSTED_VALUE_CHARS:

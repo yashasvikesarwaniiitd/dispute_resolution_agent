@@ -64,6 +64,9 @@ class Fixture:
     packaging_id: str | None = None
     measured_at: datetime | None = None
     comparable_history: dict[str, Any] | None = None
+    #: Candidate packagings and quantities (ADR 0076), served beside the comparison; kept out
+    #: of it so every approved comparison stays as approved.
+    candidate_causes: dict[str, Any] | None = None
 
 
 # --- the free-text banks -------------------------------------------------------------------

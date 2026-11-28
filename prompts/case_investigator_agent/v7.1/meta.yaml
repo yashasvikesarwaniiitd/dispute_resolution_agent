@@ -1,0 +1,16 @@
+name: case_investigator_agent
+version: v7.1
+status: inactive  # drafted 2026-11-28 (ADR 0077); activated only after a paid comparison against v7. v3 stays active.
+owner: product
+purpose: Investigate a weight dispute with the investigation tools (past shipments, scanner statistics, past disputes, parcel photo, policy), then recommend exactly one next step. Read-only tools; proposal only; code computes every amount.
+output_schema: schema.json
+model_requirements:
+  structured_output: true
+  tool_use: read_only_steps  # tools are executed by code between turns (ADR 0042, ADR 0071); no provider tool calling
+max_output_tokens: 4000
+eval_suite: tests/evals/investigation (scripted, free); scripts/investigation_eval_matched.py --paid against v7, only with the owner's approval
+derived_from: case_investigator_agent/v7
+changelog:
+  - "v7.1 (ADR 0077), run 5's IC-28: v7 told the model to judge a scanner on the unexplained share alone while code requires the raw gap too, so it called a normal scanner 'high'. v7.1 reads code's own verdict, reads_high_against_peers, and is told never to recompute it."
+  - "v7.1, run 5's IC-30: v7 read a size-only hint as 'no match' and sent a packaging-only question to the hub. Each hint now says what backs it (size_only, too_few_shipments, confirmed_by_history; code-computed), and a candidate that fits but is not confirmed, with no scanner or hub reading high, goes to one targeted seller question - the owner's IC-30 decision. Hub first is unchanged."
+  - "v7.1: earlier prompts (v6, v7) see neither the verdict nor the labels, so their comparisons stay as evaluated."

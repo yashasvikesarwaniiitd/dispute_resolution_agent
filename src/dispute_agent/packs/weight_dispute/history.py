@@ -23,6 +23,13 @@ The method, fixed and approved before it was built (decision log, ADR 0060):
 6. Two flags, whatever the verdict: `declared_below_history` (the declared volume is below
    0.8x the median; only with a full pool) and `packaging_consistent` (the measured volume is
    within 0.75-1.25x the nominal volume of the packaging recorded at booking).
+Kept apart from the comparison (`candidate_causes`, ADR 0076), so every approved comparison
+stays exactly as approved: two hints, possible causes to test, never proof.
+   `fits_other_packaging`: another of the seller's packagings this parcel's size fits (0.75-
+   1.25x the typical size of this product's trusted shipments in it, or the box's nominal size
+   when the product never shipped in it: `shipments` 0), with the quantity whose typical weight
+   in it is within 10% of this parcel's (`quantity_by_weight`). `fits_other_quantity`: in the booked
+   packaging, a quantity of this product whose typical weight is within 10% of this parcel's.
 """
 
 from __future__ import annotations
@@ -33,7 +40,7 @@ from statistics import median
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
     from datetime import datetime
 
 MIN_REFERENCES = 5
@@ -42,6 +49,9 @@ UNDER_DECLARED_FACTOR = Decimal("0.8")
 OUTLIER_HIGH = Decimal("1.5")
 OUTLIER_LOW = Decimal("0.67")
 PACKAGING_LOW, PACKAGING_HIGH = Decimal("0.75"), Decimal("1.25")
+WEIGHT_LOW, WEIGHT_HIGH = Decimal("0.9"), Decimal("1.1")
+#: Hints shown at most, most-shipped first: a hint, not a catalogue.
+MAX_HINTS = 3
 
 VERDICTS = ("missing_evidence", "not_comparable", "insufficient_history", "anomalous", "normal")
 
@@ -175,6 +185,66 @@ def compare(
     return result
 
 
+def candidate_causes(
+    current: Reading,
+    others: Sequence[Reading],
+    seller_packaging: Mapping[str, Sequence[Decimal]],
+) -> dict[str, list[dict[str, Any]]]:
+    """Other packagings and quantities that could explain this parcel's size or weight (ADR
+    0076). Pure. `seller_packaging`: every packaging of this seller, id -> nominal sides."""
+    if current.sides is None or current.grams is None:
+        return {"fits_other_packaging": [], "fits_other_quantity": []}
+    now_volume = volume(sorted_sides(current.sides))
+    groups: dict[tuple[str, int], list[Reading]] = {}
+    for past in others:
+        if (
+            past.seller_id == current.seller_id
+            and past.sku_id == current.sku_id
+            and past.ref != current.ref
+            and past.measured_at < current.measured_at
+            and past.measurement_status == "trusted"
+            and past.sides is not None
+            and past.grams is not None
+            and (past.packaging_id, past.quantity) != (current.packaging_id, current.quantity)
+        ):
+            groups.setdefault((past.packaging_id, past.quantity), []).append(past)
+    packaging: dict[str, int] = {}
+    by_weight: dict[str, int] = {}  # packaging -> the quantity whose weight fits this parcel
+    quantity: list[dict[str, Any]] = []
+    for (box, qty), rows in groups.items():
+        typical_volume = Decimal(str(median(volume(sorted_sides(r.sides or ())) for r in rows)))
+        typical_grams = Decimal(str(median(Decimal(r.grams or 0) for r in rows)))
+        weight_fits = bool(typical_grams) and (
+            WEIGHT_LOW <= Decimal(current.grams or 0) / typical_grams <= WEIGHT_HIGH
+        )
+        if box != current.packaging_id:
+            if typical_volume and PACKAGING_LOW <= now_volume / typical_volume <= PACKAGING_HIGH:
+                packaging[box] = packaging.get(box, 0) + len(rows)
+                if weight_fits:
+                    by_weight[box] = qty
+        elif weight_fits:
+            quantity.append({"quantity": qty, "shipments": len(rows)})
+    for box, sides in seller_packaging.items():
+        nominal = volume(sorted_sides(sides))
+        shipped = any(b == box for b, _ in groups)
+        if (
+            box != current.packaging_id
+            and not shipped
+            and nominal
+            and PACKAGING_LOW <= now_volume / nominal <= PACKAGING_HIGH
+        ):
+            packaging[box] = 0  # fits the box's nominal size; this product never shipped in it
+    ranked = sorted(packaging.items(), key=lambda kv: (-kv[1], kv[0]))[:MAX_HINTS]
+    return {
+        "fits_other_packaging": [
+            {"packaging_id": b, "shipments": n}
+            | ({"quantity_by_weight": by_weight[b]} if b in by_weight else {})
+            for b, n in ranked
+        ],
+        "fits_other_quantity": sorted(quantity, key=lambda q: -q["shipments"])[:MAX_HINTS],
+    }
+
+
 def _difference(past: Reading, current: Reading) -> str:
     parts = []
     if past.packaging_id != current.packaging_id:
@@ -209,6 +279,7 @@ __all__ = [
     "UNDER_DECLARED_FACTOR",
     "VERDICTS",
     "Reading",
+    "candidate_causes",
     "compare",
     "sorted_sides",
     "volume",

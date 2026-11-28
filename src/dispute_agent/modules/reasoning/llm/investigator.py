@@ -46,7 +46,16 @@ from dispute_agent.kernel.domain.tools import ToolContext, ToolOutput
 from dispute_agent.modules.reasoning.llm.briefing_view import build_view
 from dispute_agent.modules.reasoning.llm.reasoner import allowed_items, check, to_proposal
 from dispute_agent.modules.reasoning.templates import neutralise
-from dispute_agent.packs.weight_dispute.baseline import comparable_support, tool_contradictions
+from dispute_agent.packs.weight_dispute.baseline import (
+    DELIVERED_AUDIT_QUESTION,
+    comparable_support,
+    seller_before_hub,
+    tool_contradictions,
+)
+from dispute_agent.packs.weight_dispute.eligibility import DELIVERED, STATUS_KEY
+
+#: Code's own drift verdict in a scanner-statistics result (tools.ScannerStatisticsTool).
+VERDICT_KEY = "reads_high_against_peers"
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -63,7 +72,24 @@ if TYPE_CHECKING:
 
 ADAPTER = "investigator"
 PROMPT = "case_investigator_agent"
-VERSION = "v4"
+VERSION = "v7.2"  # the evaluated benchmark (ADR 0079); v7.3 is experimental: "investigator_v7.3"
+#: The first prompt that explains the comparison's hints (fits_other_packaging, ...).
+HINTS_FROM = 7.0
+#: The first prompt that reads code's own scanner verdict and the hints' evidence labels
+#: (ADR 0077). Earlier prompts see their tool results and hints exactly as they were evaluated.
+VERDICTS_FROM = 7.1
+#: The first prompt that relies on code knowing the parcel's own product (ADR 0078): the search
+#: defaults to it, another product needs `other_product_reason`, and conflicts are flagged.
+OWN_PRODUCT_FROM = 7.2
+#: The first prompt whose uphold may rest on the owner's E3 rule (ADR 0080): the charge on the
+#: seller's own declared size equals the charge, with nothing else open.
+DECLARED_CHARGE_FROM = 7.3
+#: May an investigation search another product than the parcel's at all (with a reason)?
+ALLOW_OTHER_PRODUCT_SEARCH = True
+#: Tool-result fields each prompt version first reads; earlier versions never see them.
+FIELDS_FROM = {VERDICT_KEY: VERDICTS_FROM, "conflicts_with_this_parcel": OWN_PRODUCT_FROM}
+#: Tool arguments each prompt version first knows; earlier versions are not shown them.
+ARGUMENTS_FROM = {"other_product_reason": OWN_PRODUCT_FROM}
 MAX_TOOL_CALLS = 5
 MAX_PAID_CALLS = 1
 MAX_DECISION_RETRIES = 1
@@ -155,7 +181,12 @@ class InvestigatorReasoner:
     )
 
     def propose(self, briefing: CaseBriefing) -> Proposal:
-        view = build_view(briefing, reading_block=True)  # v4's reply-reading block (AUD-05)
+        view = build_view(
+            briefing,
+            reading_block=True,  # v4's reply-reading block (AUD-05)
+            hints=_number(self.version) >= HINTS_FROM,
+            hint_labels=_number(self.version) >= VERDICTS_FROM,
+        )
         ctx = ToolContext(
             case_id=briefing.case_id,
             facts=briefing.facts,
@@ -179,6 +210,21 @@ class InvestigatorReasoner:
                     notes.extend(
                         self._run(ctx, tool, args, f"T{round_}.{calls}", memory, run, briefing, 0)
                     )
+                    if tool == "get_scanner_statistics" and _scanner_unknown(notes[-1]):
+                        # Too few readings is not a clean record: look one level up (ADR 0075).
+                        calls += 1
+                        notes.extend(
+                            self._run(
+                                ctx,
+                                tool,
+                                {"level": "hub"},
+                                f"T{round_}.{calls}",
+                                memory,
+                                run,
+                                briefing,
+                                0,
+                            )
+                        )
         turn = 0
         while True:
             turn += 1
@@ -195,6 +241,9 @@ class InvestigatorReasoner:
             if step == "decide":
                 cited = dataclasses.replace(view, citable_ids=view.citable_ids | _note_ids(notes))
                 items = allowed_items(rendered.output_schema)
+                found = tuple(
+                    c for n in notes if n.ok and n.data for c in tool_contradictions(n.tool, n.data)
+                )
                 try:
                     check(
                         draft,
@@ -202,13 +251,19 @@ class InvestigatorReasoner:
                         cited,
                         allowed_items=items,
                         history_support=_history_support(draft, notes),
-                        contradictions=tuple(
-                            c
-                            for n in notes
-                            if n.ok and n.data
-                            for c in tool_contradictions(n.tool, n.data)
-                        ),
+                        contradictions=found,
+                        # E3 (ADR 0080, option A): only after the scanner itself was checked and
+                        # code's verdict is that it does not read high.
+                        declared_charge=_number(self.version) >= DECLARED_CHARGE_FROM
+                        and _scanner_cleared(notes),
                     )
+                    premature = (
+                        seller_before_hub(briefing, found)
+                        if draft.get("action") == "request_seller_evidence"
+                        else None
+                    )
+                    if premature:
+                        raise InvalidModelOutput(premature)
                 except InvalidModelOutput as problem:
                     reason = str(problem.args[0])
                     # The exact reason, for the reviewer and the evaluation (ADR 0073).
@@ -285,11 +340,25 @@ class InvestigatorReasoner:
                 )
                 continue
             paid += 1 if step in PAID_TOOLS else 0
-            notes.extend(
-                self._run(
-                    ctx, step, json.loads(arguments), ref, memory, run, briefing, turn, response
-                )
-            )
+            asked = json.loads(arguments)
+            if step == "search_past_shipments" and _number(self.version) >= OWN_PRODUCT_FROM:
+                asked, refused = _own_product(asked, _parcel_product((accepted or {}).get(step)))
+                if refused:
+                    notes.append(Note(ref, step, arguments, refused))
+                    self._log(
+                        briefing,
+                        turn,
+                        response,
+                        step,
+                        arguments,
+                        False,
+                        0,
+                        reused=False,
+                        ref=ref,
+                        result=refused,
+                    )
+                    continue
+            notes.extend(self._run(ctx, step, asked, ref, memory, run, briefing, turn, response))
 
     # -- one model turn --------------------------------------------------------------------------
 
@@ -311,8 +380,13 @@ class InvestigatorReasoner:
                 {
                     "name": s.name,
                     "description": s.description,
-                    "arguments": _arguments(s.input_schema),
-                    "accepted": (accepted or {}).get(s.name, ""),
+                    "arguments": _arguments(
+                        s.input_schema,
+                        hide={a for a, v in ARGUMENTS_FROM.items() if _number(self.version) < v},
+                    ),
+                    "accepted": _own_product_first((accepted or {}).get(s.name, ""))
+                    if _number(self.version) >= OWN_PRODUCT_FROM
+                    else (accepted or {}).get(s.name, ""),
                 }
                 for s in self.toolbox.specs()
                 if self.agentic
@@ -393,6 +467,10 @@ class InvestigatorReasoner:
         body: dict[str, Any] = {"ok": output.ok}
         if output.ok:
             body["data"] = output.data
+            hidden = {k for k, v in FIELDS_FROM.items() if _number(self.version) < v}
+            if hidden & set(output.data or {}):
+                # An earlier prompt sees the result as it was evaluated; code still reads it.
+                body["data"] = {k: v for k, v in output.data.items() if k not in hidden}
         else:
             body["error"] = output.error
             if output.data:
@@ -480,7 +558,7 @@ class InvestigatorReasoner:
         briefing: CaseBriefing,
         rendered: RenderedPrompt,
     ) -> Proposal:
-        decided = response.model_copy(update={"output": dict(draft)})
+        decided = response.model_copy(update={"output": _audit_if_delivered(draft, briefing)})
         return to_proposal(
             decided,
             briefing,
@@ -506,6 +584,45 @@ def _parse(output: Mapping[str, Any]) -> tuple[str, str, Mapping[str, Any]]:
     if step == "decide" and not isinstance(draft, dict):
         raise InvalidModelOutput("a decision must carry the complete proposal in 'draft'")
     return step, json.dumps(arguments, sort_keys=True, default=str), draft or {}
+
+
+def _number(version: str) -> float:
+    """ "v7.1" -> 7.1, for ordering prompt versions."""
+    return float(version.lstrip("v"))
+
+
+def _audit_if_delivered(draft: Mapping[str, Any], briefing: CaseBriefing) -> dict[str, Any]:
+    """A hub request for a delivered parcel asks for an audit, never a re-measure (ADR 0075):
+    code sets the approved wording, as the pack already replaces any unapproved one."""
+    out = dict(draft)
+    if (
+        out.get("action") == "request_remeasurement"
+        and briefing.facts.pack_facts.get(STATUS_KEY) == DELIVERED
+    ):
+        out["action_parameters"] = dict(out.get("action_parameters") or {}) | {
+            "remeasurement_question": DELIVERED_AUDIT_QUESTION
+        }
+    return out
+
+
+def _scanner_cleared(notes: list[Note]) -> bool:
+    """The investigation looked at the scanner or hub statistics and every verdict code gave was
+    "does not read high": none reading high, none "insufficient_data" (too few readings is not
+    a clean record), so no scanner or hub concern is left open (ADR 0080, option A)."""
+    verdicts = [
+        (n.data or {}).get(VERDICT_KEY)
+        for n in notes
+        if n.ok and n.tool == "get_scanner_statistics"
+    ]
+    return bool(verdicts) and all(v is False for v in verdicts)
+
+
+def _scanner_unknown(note: Note) -> bool:
+    """The scanner-level look-up answered, but this scanner had too few recent readings."""
+    windows = (note.data or {}).get("windows") or {}
+    return note.ok and (windows.get("last_60_days") or {}).get("this_scanner") == (
+        "insufficient_data"
+    )
 
 
 def _history_support(draft: Mapping[str, Any], notes: list[Note]) -> int:
@@ -560,10 +677,60 @@ def _note_ids(notes: list[Note]) -> frozenset[str]:
     return frozenset({n.ref for n in answered} | {f"tool:{n.tool}" for n in answered})
 
 
-def _arguments(schema: Mapping[str, Any]) -> str:
+def _parcel_product(accepted: str | None) -> str | None:
+    """The disputed parcel's product, from the tool's own accepted-ids line ("... X = this
+    parcel ..."): code's knowledge, never the model's."""
+    for part in (accepted or "").split(";"):
+        name, _, values = part.strip().partition(": ")
+        if name == "sku_id":
+            for value in values.split(", "):
+                if value.endswith(" = this parcel"):
+                    return value.removesuffix(" = this parcel")
+    return None
+
+
+def _own_product_first(accepted: str) -> str:
+    """v7.2's wording of the product ids: the parcel's product is the default, named first."""
+    mine = _parcel_product(accepted)
+    if not mine:
+        return accepted
+    parts = []
+    for part in accepted.split("; "):
+        name, _, values = part.partition(": ")
+        if name == "sku_id":
+            others = [v for v in values.split(", ") if not v.endswith(" = this parcel")]
+            part = f"sku_id: omit it - this parcel's product, {mine}, is searched by default" + (
+                f"; another product only with other_product_reason: {', '.join(others)}"
+                if others
+                else ""
+            )
+        parts.append(part)
+    return "; ".join(parts)
+
+
+def _own_product(asked: dict[str, Any], mine: str | None) -> tuple[dict[str, Any], str]:
+    """(the search to run, or why it was not run) for v7.2 (ADR 0078). The parcel's own product
+    is the default, so naming it is dropped; another product needs a reason, and is allowed
+    only where ALLOW_OTHER_PRODUCT_SEARCH."""
+    sku = asked.get("sku_id")
+    if not sku or mine is None or sku == mine:
+        return {k: v for k, v in asked.items() if k != "sku_id"}, ""
+    if not ALLOW_OTHER_PRODUCT_SEARCH:
+        return asked, f"not run: searching another product ({sku}) is not permitted"
+    if not str(asked.get("other_product_reason") or "").strip():
+        return asked, (
+            f"not run: {sku} is not this parcel's product ({mine}). Omit sku_id to search this "
+            "parcel's product; to search another, give other_product_reason."
+        )
+    return asked, ""
+
+
+def _arguments(schema: Mapping[str, Any], hide: set[str] | frozenset[str] = frozenset()) -> str:
     """A tool's arguments in one line for the prompt: each name with its type or values."""
     parts = []
     for name, spec in (schema.get("properties") or {}).items():
+        if name in hide:
+            continue
         if "enum" in spec:
             shown = "|".join(map(str, spec["enum"]))
         elif "anyOf" in spec:

@@ -183,7 +183,9 @@ class SyntheticShipmentSource:
             case "shipment.comparable_history":
                 # Computed in code from the seller's trusted past shipments (ADR 0060); None
                 # (MISSING) for the named fixtures, whose evidence is unchanged.
-                return built.comparable_history
+                if built.comparable_history is None:
+                    return None
+                return built.comparable_history | (built.candidate_causes or {})
             case "ops.finding":
                 finding = built.finding
                 if finding is None or not self.finding_available:

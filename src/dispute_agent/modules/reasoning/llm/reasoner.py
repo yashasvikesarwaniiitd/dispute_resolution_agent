@@ -190,6 +190,7 @@ def check(
     allowed_items: frozenset[str] | None = None,
     history_support: int = 0,
     contradictions: tuple[str, ...] = (),
+    declared_charge: bool = False,
 ) -> None:
     """agent-design.md section 3, checks 1-4, and the uphold guardrail (ADR 0073). Raises
     InvalidModelOutput. `history_support`: trusted comparable shipments in a past-shipments
@@ -224,7 +225,8 @@ def check(
         raise InvalidModelOutput("request_remeasurement without a remeasurement_question")
 
     if action == ProposalAction.UPHOLD_CHARGE and (
-        uphold_basis(briefing, contradictions=contradictions) is None
+        uphold_basis(briefing, contradictions=contradictions, declared_charge=declared_charge)
+        is None
     ):
         # History alone is the basis here: it needs MIN_REFERENCES trusted comparable shipments
         # and nothing contradicting them; scanner statistics and past disputes are never a basis

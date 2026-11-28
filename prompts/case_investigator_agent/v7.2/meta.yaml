@@ -1,0 +1,16 @@
+name: case_investigator_agent
+version: v7.2
+status: inactive  # drafted 2026-11-28 (ADR 0078); never active in production until the owner approves.
+owner: product
+purpose: Investigate a weight dispute with the investigation tools (past shipments, scanner statistics, past disputes, parcel photo, policy), then recommend exactly one next step. Read-only tools; proposal only; code computes every amount.
+output_schema: schema.json
+model_requirements:
+  structured_output: true
+  tool_use: read_only_steps  # tools are executed by code between turns (ADR 0042, ADR 0071); no provider tool calling
+max_output_tokens: 4000
+eval_suite: tests/evals/investigation (scripted, free); scripts/investigation_eval_matched.py --paid, only with the owner's approval
+derived_from: case_investigator_agent/v7.1
+changelog:
+  - "v7.2 (ADR 0078), run 6's IC-28: the model searched another product (it read 'sku_id: LL-HONEY, LL-TEA-TIN = this parcel' as naming LL-HONEY), found nothing and never refined. Code now fills the parcel's own product: the accepted-ids line says so, naming the parcel's product is dropped, another product needs other_product_reason (or is refused by code before running), and the result flags conflicts_with_this_parcel."
+  - "v7.2: two sentences changed, no new rule: 'Code already knows this parcel's product: leave it out unless you mean another', and principle 4 now says to correct a query whose result names a conflict with this parcel or contradicts the briefing."
+  - "v7.2: IC-12's early escalation is a policy gap (a charge equal on the declared size is not an uphold basis), reported for the owner, not patched with a prompt rule."

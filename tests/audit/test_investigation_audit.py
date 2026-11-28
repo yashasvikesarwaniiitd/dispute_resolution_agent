@@ -309,7 +309,7 @@ def test_the_reply_reading_reaches_the_prompt_block_written_for_it() -> None:
 
     source = Path(briefing_view.__file__).read_text(encoding="utf-8")
     assert '"reply_reading": None' not in source
-    assert "build_view(briefing, reading_block=True)" in inspect.getsource(investigator)
+    assert "reading_block=True" in inspect.getsource(investigator.InvestigatorReasoner.propose)
 
 
 # Fixed after the audit: AUD-06 (v4 and v5; v3 is released and stays as it was evaluated).

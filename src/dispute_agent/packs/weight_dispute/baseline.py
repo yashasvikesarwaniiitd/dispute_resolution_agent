@@ -90,8 +90,17 @@ B4B_QUESTION = (
     "packaging. Please audit the scan record and the scanner, and re-measure the parcel if it "
     "is still at the hub."
 )
+#: The investigator's hub request for a delivered parcel (ADR 0075): the hub no longer has the
+#: parcel, so it is asked to audit, never to re-measure. Only delivered parcels reach the agent.
+DELIVERED_AUDIT_QUESTION = (
+    "The parcel has been delivered, so it cannot be re-measured. Please audit this parcel's "
+    "original scan record and the scanner that measured it, and say whether the measurement "
+    "on record stands."
+)
 #: Every question a hub request may carry verbatim (`WeightDisputePack.remeasurement_brief`).
-APPROVED_HUB_QUESTIONS = frozenset({B4B_QUESTION})
+APPROVED_HUB_QUESTIONS = frozenset({B4B_QUESTION, DELIVERED_AUDIT_QUESTION})
+#: How `tool_contradictions` words a scanner or hub reading high against its peers.
+READS_HIGH = "reads high against its peers"
 
 
 @dataclass(frozen=True)
@@ -535,8 +544,53 @@ def _fact_ids(briefing: CaseBriefing) -> tuple[str, ...]:
     return tuple(fact.fact_id for fact in briefing.assessment.facts)
 
 
+def declared_charge_basis(briefing: CaseBriefing) -> bool:
+    """The owner's E3 rule (ADR 0080): the seller's own declared size produces exactly the
+    charge made, so the measurement cannot have cost the seller anything. All must hold:
+    - complete billing verification: eligible, charged and recalculated known, and the charge
+      on the declared size computed;
+    - no monetary discrepancy: charged == recalculated == the charge on the declared size;
+    - no other billing error: code proved none (no duplicate, no calculation error);
+    - no separate material complaint left open: no seller note, no seller reply this round,
+      no hub request outstanding - code cannot tell whether those words raise something else.
+    It supports keeping the charge. It does NOT establish that the scanner read the parcel
+    correctly, and a message built on it must not say so."""
+    a = briefing.assessment
+    if a.eligible != "eligible" or a.definite_errors:
+        return False
+    if a.charged is None or a.recalculated is None or a.charged != a.recalculated:
+        return False
+    declared = next((f.value for f in a.facts if f.fact_id == "f_declared_charge"), None)
+    if declared is None or declared != a.charged:
+        return False
+    contact = briefing.contact
+    return (
+        briefing.facts.statement is None
+        and not contact.reply_in_round
+        and not contact.remeasurement_outstanding
+    )
+
+
+def measurement_concern(briefing: CaseBriefing, contradictions: Sequence[str] = ()) -> bool:
+    """A material scanner or hub concern is still open (ADR 0080, option A): the investigation
+    found a scanner or hub reading high, the history comparison is anomalous, or the hub was
+    asked and has not confirmed its measurement. While one is open, the E3 basis never applies."""
+    if any(c.endswith(READS_HIGH) for c in contradictions):
+        return True
+    if _comparison(briefing.evidence.items).get("verdict") == "anomalous":
+        return True
+    hub = _hub_answer(briefing.evidence.items)
+    return (
+        hub is not None and hub not in HUB_CONFIRMS
+    ) or briefing.contact.remeasurement_outstanding
+
+
 def uphold_basis(
-    briefing: CaseBriefing, tolerance_pct: int = 5, contradictions: Sequence[str] = ()
+    briefing: CaseBriefing,
+    tolerance_pct: int = 5,
+    contradictions: Sequence[str] = (),
+    *,
+    declared_charge: bool = False,
 ) -> str | None:
     """The verified evidence an uphold can stand on (ADR 0073), or None:
     - the hub confirmed its measurement (B6a);
@@ -555,6 +609,14 @@ def uphold_basis(
         return "hub_confirmed"
     if _oversize_beyond_tolerance(items, tolerance_pct) is False:
         return "within_tolerance"
+    # E3 (ADR 0080): only where the caller opts in (the live workflow and earlier prompts don't),
+    # and never while a scanner or hub concern is open (the owner's option A).
+    if (
+        declared_charge
+        and declared_charge_basis(briefing)
+        and not measurement_concern(briefing, contradictions)
+    ):
+        return "declared_charge_equal"
     if seller_supports(briefing, tolerance_pct):
         return "seller_evidence"
     comparison = _comparison(items)
@@ -620,8 +682,9 @@ def history_contradictions(
 
 def tool_contradictions(tool: str, data: Mapping[str, Any]) -> list[str]:
     """What an investigation tool's answer contradicts: a scanner or hub reading high against
-    its peers (more than SCANNER_DRIFT above them in the last 60 days), or a photo that shows
-    a smaller parcel or more than one."""
+    its peers (more than SCANNER_DRIFT above them in the last 60 days, counting only readings
+    its seller's usual size does not explain), or a photo that shows a smaller parcel or more
+    than one."""
     if tool == "get_scanner_statistics":
         window = (data.get("windows") or {}).get("last_60_days") or {}
         level = "hub" if data.get("level") == "hub" else "scanner"
@@ -630,20 +693,55 @@ def tool_contradictions(tool: str, data: Mapping[str, Any]) -> list[str]:
             if level == "hub"
             else ("this_scanner", "other_scanners_at_hub")
         )
-        try:
-            mine = Decimal(str(window[this]["share_over_1_25x_declared"]))
-            theirs = Decimal(str(window[others]["share_over_1_25x_declared"]))
-        except (KeyError, TypeError, ArithmeticError, ValueError):
-            return []  # insufficient_data: no evidence either way
-        return (
-            [f"this {level} reads high against its peers"] if mine - theirs > SCANNER_DRIFT else []
-        )
+        # The gap must hold on the raw share AND once readings that measured like their seller's
+        # usual size (a low declaration, not the scanner) are left out (ADR 0076). Either alone
+        # is a weak signal: the first is confounded by sellers' declarations, the second can
+        # widen a gap by explaining the peers' readings. Older results carry the raw share only.
+        gaps = []
+        for key in ("share_over_1_25x_declared", "share_over_1_25x_unexplained"):
+            try:
+                mine = Decimal(str(window[this][key]))
+                theirs = Decimal(str(window[others][key]))
+            except KeyError:
+                if key == "share_over_1_25x_declared" or not isinstance(window.get(this), dict):
+                    return []
+                continue  # a result from before the split: the raw share decides
+            except (TypeError, ArithmeticError, ValueError):
+                return []  # insufficient_data: no evidence either way
+            gaps.append(mine - theirs)
+        return [f"this {level} {READS_HIGH}"] if all(g > SCANNER_DRIFT for g in gaps) else []
     if tool == "analyze_parcel_image":
         if data.get("size_from_photo") == "looks_smaller_than_measured":
             return ["the photo shows a smaller parcel"]
         if data.get("parcel_count") == "more_than_one":
             return ["the photo shows more than one parcel"]
     return []
+
+
+def seller_before_hub(briefing: CaseBriefing, contradictions: Sequence[str]) -> str | None:
+    """Hub first, where code can see the doubt (ADR 0059, ADR 0075). Why a seller request is
+    premature, or None: the investigation found this scanner or hub reading high against its
+    peers, the hub has not been asked in this case (no finding, no request outstanding), and
+    asking it is on the menu. A doubt about the courier's own measurement is the hub's to
+    settle first; the seller can only say what they packed.
+
+    Only the drift signal is enforced: an "anomalous" history verdict also fires when the
+    seller changed packaging, where the seller is the right one to ask (cases IC-09..IC-11)."""
+    drift = [c for c in contradictions if c.endswith(READS_HIGH)]
+    if not drift:
+        return None
+    if (
+        _hub_answer(briefing.evidence.items) is not None
+        or briefing.contact.remeasurement_outstanding
+    ):
+        return None
+    if ProposalAction.REQUEST_REMEASUREMENT not in briefing.allowed_actions:
+        return None
+    return (
+        f"request_seller_evidence while {'; '.join(drift)} and the hub has not been asked: the "
+        "measurement doubt is the hub's to settle first. Choose request_remeasurement (an audit "
+        "of the scan record and scanner), or escalate_to_human"
+    )
 
 
 def _reading(briefing: CaseBriefing) -> dict[str, Any] | None:
@@ -690,11 +788,15 @@ def comparable_support(search: Mapping[str, Any]) -> int:
 
 __all__ = [
     "B7_ITEMS",
+    "DELIVERED_AUDIT_QUESTION",
     "BaselineDecision",
     "baseline_proposal",
     "comparable_support",
     "decide",
+    "declared_charge_basis",
     "history_contradictions",
+    "measurement_concern",
+    "seller_before_hub",
     "seller_supports",
     "tool_contradictions",
     "uphold_basis",

@@ -40,7 +40,7 @@ from dispute_agent.packs.weight_dispute.history import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Mapping, Sequence
 
     from dispute_agent.kernel.domain.tools import ToolContext
 
@@ -72,6 +72,11 @@ class PastShipmentsArgs(BaseModel):
     hub_id: str | None = None
     scanner_id: str | None = None
     limit: int = Field(default=8, ge=1, le=MAX_RECORDS, description="Records shown, newest first.")
+    other_product_reason: str | None = Field(
+        default=None,
+        max_length=200,
+        description="Why another product than this parcel's helps (needed to search one).",
+    )
 
 
 class ScannerArgs(BaseModel):
@@ -185,7 +190,12 @@ class PastShipmentsTool:
             tool=self.spec.name,
             ok=True,
             data={
-                "query": {**asked.model_dump(mode="json", exclude={"limit"}), "sku_id": sku},
+                "query": {
+                    **asked.model_dump(mode="json", exclude={"limit", "other_product_reason"}),
+                    "sku_id": sku,
+                },
+                # ADR 0078: a search of another product than the disputed parcel's, said loudly.
+                CONFLICT_KEY: _conflicts(sku, current, len(matched)),
                 "basis": "authoritative_basis" if not differs else "supplementary",
                 "differs_from_authoritative": differs,
                 "matched": len(matched),
@@ -196,6 +206,19 @@ class PastShipmentsTool:
                 "available_filters": available,
             },
         )
+
+
+#: Where a search conflicts with the disputed parcel's own context (ADR 0078).
+CONFLICT_KEY = "conflicts_with_this_parcel"
+
+
+def _conflicts(sku: str, current: ShipmentRecord, matched: int) -> list[str]:
+    if sku == current.sku_id:
+        return []
+    found = [f"product {sku} is not this parcel's product ({current.sku_id})"]
+    if not matched:
+        found.append(f"no matches for {sku}: they say nothing about {current.sku_id}")
+    return found
 
 
 def _matches(r: ShipmentRecord, asked: PastShipmentsArgs, sku: str) -> bool:
@@ -354,12 +377,12 @@ class ScannerStatisticsTool:
     spec = ToolSpec(
         name="get_scanner_statistics",
         description=(
-            "How the scanner that measured this parcel (level 'scanner') or its whole hub (level "
-            "'hub') has measured parcels before it, against the hub's other scanners or the other "
-            "hubs: how often a reading exceeded 1.25x the declared volume, the typical measured-to-"
-            "declared ratio, and how often readings were later corrected or disputed, over the last "
-            "60 and 365 days. Counts across all sellers; a group too small to share safely is "
-            "'insufficient_data'. Use it to tell a scanner or hub fault from a parcel that is simply big."
+            "How this parcel's scanner (level 'scanner') or hub (level 'hub') measured earlier "
+            "parcels against its peers, over 60 and 365 days: how often a reading exceeded 1.25x "
+            "the declared size, and of those how many were corrected (confirmed misreads), "
+            "disputed (unverified), unchallenged, or the seller's usual size for the product (a "
+            "low declaration, not a scanner fault); 'share_over_1_25x_unexplained' leaves those "
+            "out. Counts across all sellers; small groups are 'insufficient_data'."
         ),
         input_schema=ScannerArgs.model_json_schema(),
     )
@@ -386,31 +409,79 @@ class ScannerStatisticsTool:
                 return labels[0]
             return labels[1] if r.hub_id == current.hub_id else None
 
+        usual = _usual_sizes(every)
         windows = {}
         for label, days in WINDOWS:
             start = current.measured_at - timedelta(days=days)
             window = [r for r in every if start <= r.measured_at < current.measured_at]
-            windows[label] = {g: _aggregate([r for r in window if group(r) == g]) for g in labels}
-        return ToolOutput(
-            tool=self.spec.name,
-            ok=True,
-            data={
-                "level": asked.level,
-                "scanner_id": current.scanner_id,
-                "hub_id": current.hub_id,
-                "this_parcel_measured_to_declared_volume": _n(_ratio(current)),
-                "windows": windows,
-                "thresholds": {"min_readings": MIN_READINGS, "min_sellers": MIN_SELLERS},
-            },
-        )
+            # The split only where code reads it (the 60-day window): fewer tokens per call.
+            split = usual if label == "last_60_days" else None
+            windows[label] = {
+                g: _aggregate([r for r in window if group(r) == g], split) for g in labels
+            }
+        data: dict[str, Any] = {
+            "level": asked.level,
+            "scanner_id": current.scanner_id,
+            "hub_id": current.hub_id,
+            "this_parcel_measured_to_declared_volume": _n(_ratio(current)),
+            "windows": windows,
+            "thresholds": {"min_readings": MIN_READINGS, "min_sellers": MIN_SELLERS},
+        }
+        data[VERDICT_KEY] = _verdict(data, labels)
+        return ToolOutput(tool=self.spec.name, ok=True, data=data)
 
 
-def _aggregate(group: Sequence[ShipmentRecord]) -> dict[str, Any] | str:
+#: Code's own answer to "does this scanner or hub read high against its peers?" (ADR 0077): the
+#: exact rule the hub-first and uphold guardrails apply, so nobody recomputes it differently.
+VERDICT_KEY = "reads_high_against_peers"
+
+
+def _verdict(data: Mapping[str, Any], labels: tuple[str, str]) -> bool | str:
+    from dispute_agent.packs.weight_dispute.baseline import tool_contradictions
+
+    window = data["windows"]["last_60_days"]
+    if any(not isinstance(window.get(g), dict) for g in labels):
+        return "insufficient_data"
+    return bool(tool_contradictions("get_scanner_statistics", data))
+
+
+#: A seller's usual size for a product in a packaging needs this many trusted earlier readings.
+MIN_USUAL = 3
+
+
+def _usual_sizes(every: Sequence[ShipmentRecord]) -> Callable[[ShipmentRecord], bool]:
+    """Whether a reading measured like its seller's usual size for that product and packaging
+    (0.75-1.25x the median of that seller's trusted earlier readings): a reading over 1.25x the
+    declared size that is usual for the product says the declaration was low, not the scanner
+    (ADR 0076). Unknown (too little history) counts as not usual: never explained away."""
+    index: dict[tuple[str, str, str], list[ShipmentRecord]] = {}
+    for r in every:
+        if r.measurement_status == "trusted":
+            index.setdefault((r.seller_id, r.sku_id, r.packaging_id), []).append(r)
+
+    def usual(r: ShipmentRecord) -> bool:
+        earlier = [
+            _vol(x.measured_cm)
+            for x in index.get((r.seller_id, r.sku_id, r.packaging_id), ())
+            if x.measured_at < r.measured_at and x.ref != r.ref
+        ]
+        if len(earlier) < MIN_USUAL:
+            return False
+        typical = Decimal(str(median(earlier)))
+        return bool(typical) and Decimal("0.75") <= _vol(r.measured_cm) / typical <= Decimal("1.25")
+
+    return usual
+
+
+def _aggregate(
+    group: Sequence[ShipmentRecord], usual: Callable[[ShipmentRecord], bool] | None = None
+) -> dict[str, Any] | str:
     """Counts only, and only when enough readings from enough sellers stand behind them."""
     if len(group) < MIN_READINGS or len({r.seller_id for r in group}) < MIN_SELLERS:
         return "insufficient_data"
     ratios = [_ratio(r) for r in group]
-    return {
+    over = [r for r, x in zip(group, ratios, strict=True) if x > ANOMALY_FACTOR]
+    out: dict[str, Any] = {
         "readings": len(group),
         "share_over_1_25x_declared": _n(
             Decimal(sum(1 for x in ratios if x > ANOMALY_FACTOR)) / len(group)
@@ -420,6 +491,27 @@ def _aggregate(group: Sequence[ShipmentRecord]) -> dict[str, Any] | str:
             Decimal(sum(1 for r in group if r.measurement_status != "trusted")) / len(group)
         ),
     }
+    if usual is None:
+        return out
+    explained = sum(1 for r in over if usual(r))
+    # What is known about the readings over 1.25x (ADR 0076): a confirmed misread, an unverified
+    # dispute, never challenged; and how many measured like their seller's usual size for the
+    # product (the declaration was low, not the scanner).
+    out["over_1_25x"] = {
+        "corrected": sum(1 for r in over if r.measurement_status == "corrected"),
+        "disputed": sum(1 for r in over if r.measurement_status == "disputed"),
+        "unchallenged": sum(1 for r in over if r.measurement_status == "trusted"),
+        "usual_size_for_the_product": explained,
+    }
+    out["share_over_1_25x_unexplained"] = _n(Decimal(len(over) - explained) / len(group))
+    return out
 
 
-__all__ = ["MIN_READINGS", "MIN_SELLERS", "PastShipmentsTool", "ScannerStatisticsTool"]
+__all__ = [
+    "CONFLICT_KEY",
+    "MIN_READINGS",
+    "MIN_SELLERS",
+    "VERDICT_KEY",
+    "PastShipmentsTool",
+    "ScannerStatisticsTool",
+]

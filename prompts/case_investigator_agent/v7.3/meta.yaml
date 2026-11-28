@@ -1,0 +1,15 @@
+name: case_investigator_agent
+version: v7.3
+status: inactive  # drafted 2026-11-29 (ADR 0080); never active in production without the owner's approval.
+owner: product
+purpose: Investigate a weight dispute with the investigation tools (past shipments, scanner statistics, past disputes, parcel photo, policy), then recommend exactly one next step. Read-only tools; proposal only; code computes every amount.
+output_schema: schema.json
+model_requirements:
+  structured_output: true
+  tool_use: read_only_steps  # tools are executed by code between turns (ADR 0042, ADR 0071); no provider tool calling
+max_output_tokens: 4000
+eval_suite: tests/evals/investigation (scripted, free); a paid check only with the owner's approval
+derived_from: case_investigator_agent/v7.2
+changelog:
+  - "v7.3 (ADR 0080), the owner's E3 decision: keeping the charge may rest on (e) the charge on the seller's own declared size equalling the amount charged, when code proved no billing error and no seller note, reply or hub request is open. Code enforces the same conditions (baseline.declared_charge_basis); it does not show the scanner was right, and the prompt says so."
+  - "v7.3: one sentence added to uphold_charge; nothing else changed from v7.2, which stays frozen as the reasoning-effort experiment's baseline."

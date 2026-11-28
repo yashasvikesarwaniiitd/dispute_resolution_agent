@@ -1357,7 +1357,9 @@ def build_haiku_eval_models(
         )
         # The arms of ADR 0072's comparison: "agent" (today's workflow), "enriched" and
         # "investigator" (prompt v4, inactive until this comparison clears it).
-        trial = engine in ("investigator", "enriched", "plain", "agent_v5")
+        trial = engine in ("investigator", "enriched", "plain", "agent_v5") or bool(
+            investigator_version(engine)
+        )
         reasoner = build_llm_reasoner(
             gateway,
             settings=settings.model_copy(
@@ -1588,7 +1590,7 @@ def engine_policy(policy: PolicyConfig, engine: str | None = None) -> PolicyConf
     choice = engine or os.environ.get("REASONING_ENGINE", "single")
     # The agent keeps the configured cap (ADR 0042). The investigator may spend up to five tool
     # turns and a decision in one round, so it gets twice the cap, as the graph does (ADR 0072).
-    factor = {"graph": 2, "investigator": 2}.get(choice, 1)
+    factor = 2 if choice == "graph" or investigator_version(choice) else 1
     if factor == 1:
         return policy
     llm = policy.llm.model_copy(
@@ -1608,8 +1610,11 @@ def _engine(
     import os
 
     choice = engine or os.environ.get("REASONING_ENGINE", "single")
-    if choice in ("investigator", "enriched", "plain"):
+    if choice in ("enriched", "plain") or investigator_version(choice):
         from dispute_agent.kernel.orchestrator.toolbox import Toolbox
+        from dispute_agent.modules.reasoning.llm.investigator import (
+            VERSION as INVESTIGATOR_VERSION,
+        )
         from dispute_agent.modules.reasoning.llm.investigator import InvestigatorReasoner
 
         return InvestigatorReasoner(
@@ -1619,8 +1624,11 @@ def _engine(
             clock=reasoner.clock,
             # "plain": prompt v4 with no tools at all - the prompt's effect alone (AUD-11).
             toolbox=Toolbox(()) if choice == "plain" or tools is None else tools,
-            agentic=choice == "investigator",
+            agentic=bool(investigator_version(choice)),
             record=record or investigation_log(),
+            # "investigator_v6", "investigator_v7": the same engine on an earlier prompt, as a
+            # comparison baseline (ADR 0076, ADR 0077).
+            version=investigator_version(choice) or INVESTIGATOR_VERSION,
         )
     if choice in ("agent", "agent_v5"):
         from dispute_agent.modules.reasoning.llm.agentic import VERSION, AgenticReasoner
@@ -1638,6 +1646,20 @@ def _engine(
     from dispute_agent.modules.reasoning.llm.graph import GraphReasoner
 
     return GraphReasoner(reasoner)
+
+
+def investigator_version(engine: str | None) -> str | None:
+    """The prompt version an investigator arm runs: "investigator" is the current one,
+    "investigator_v6" / "investigator_v7" pin an earlier one for comparison. None: not an
+    investigator arm that chooses its own look-ups."""
+    import re
+
+    from dispute_agent.modules.reasoning.llm.investigator import VERSION as CURRENT
+
+    if engine == "investigator":
+        return CURRENT
+    pinned = re.fullmatch(r"investigator_(v[0-9]{1,4}(?:\.[0-9]{1,2})?)", engine or "")
+    return pinned.group(1) if pinned else None
 
 
 def build_llm_reasoner(
@@ -1661,6 +1683,9 @@ def build_llm_reasoner(
         PROMPT, VERSION = agentic.PROMPT, "v5"  # noqa: N806
     if settings.reasoning_engine in ("investigator", "enriched", "plain"):
         PROMPT, VERSION = investigator.PROMPT, investigator.VERSION  # noqa: N806
+    pinned = investigator_version(settings.reasoning_engine)
+    if pinned:  # an investigator arm, possibly pinned to an earlier prompt (ADR 0076, 0077)
+        PROMPT, VERSION = investigator.PROMPT, pinned  # noqa: N806
     status = str(registry.meta(PROMPT, VERSION).get("status", "inactive")).split()[0]
     if status != "active" and not settings.prompts_allow_inactive:
         # Fail at start-up, not on the first case (review, M4).

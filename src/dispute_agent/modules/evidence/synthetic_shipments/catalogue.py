@@ -33,7 +33,7 @@ from dispute_agent.modules.evidence.synthetic_shipments.generator import (
     Shipment,
 )
 from dispute_agent.packs.weight_dispute.calculator import Dimensions, calculate
-from dispute_agent.packs.weight_dispute.history import Reading, compare
+from dispute_agent.packs.weight_dispute.history import Reading, candidate_causes, compare
 
 _STRICT = ConfigDict(extra="forbid", frozen=True)
 
@@ -170,6 +170,7 @@ def dispute_fixture(name: str) -> Fixture | None:
 def _fixtures(seller: SellerFile) -> list[Fixture]:
     packaging = {p.packaging_id: p for p in seller.packaging}
     readings = [_reading(seller, row) for row in seller.shipments]
+    sizes = {p.packaging_id: (p.length_cm, p.width_cm, p.height_cm) for p in seller.packaging}
     built: list[Fixture] = []
     for row, reading in zip(seller.shipments, readings, strict=True):
         box = packaging.get(row.packaging_id)
@@ -188,6 +189,7 @@ def _fixtures(seller: SellerFile) -> list[Fixture]:
                 packaging_id=row.packaging_id,
                 measured_at=row.measured_at,
                 comparable_history=comparison,
+                candidate_causes=candidate_causes(reading, readings, sizes),
                 statement=row.statement,
             )
         )

@@ -118,7 +118,7 @@ class Settings(BaseSettings):
     #: `single` (one model call per round), `graph` (two passes on LangGraph, ADR 0041) or
     #: `agent` (chooses its own read-only lookups, up to four turns, ADR 0042).
     #: ADR 0059; "investigator" (the agent chooses investigation tools) and "enriched" (code runs
-    #: the look-ups, one call) are ADR 0072's, and need its inactive prompt v4.
+    #: the look-ups, one call) are ADR 0072's; they run the investigator prompt (v7.2, inactive).
     reasoning_engine: Literal[
         "single", "graph", "agent", "agent_v5", "investigator", "enriched", "plain"
     ] = "agent"

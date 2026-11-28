@@ -39,7 +39,8 @@ if TYPE_CHECKING:
 #: Names and versions are used as path parts, so they are checked before they touch the
 #: filesystem. A name like "../../secrets" must not be loadable as a prompt.
 NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
-VERSION = re.compile(r"^v[0-9]{1,4}$")
+#: "v7" or a minor revision "v7.1" (ADR 0077): one dot between digits, never "..", never a "/".
+VERSION = re.compile(r"^v[0-9]{1,4}(\.[0-9]{1,2})?$")
 
 
 @dataclass
