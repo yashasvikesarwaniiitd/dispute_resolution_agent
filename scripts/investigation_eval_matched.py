@@ -90,6 +90,12 @@ def main() -> int:
     parser.add_argument("--cases", default=",".join(CASES))
     parser.add_argument("--arms", default=",".join(ARMS))
     parser.add_argument("--no-langfuse", action="store_true")
+    parser.add_argument(
+        "--thinking-display",
+        choices=["summarized", "omitted"],
+        default=None,
+        help="reasoning summaries in the records (synthetic evaluation only; ADR 0079)",
+    )
     args = parser.parse_args()
     total_cap = Decimal(args.cap)
     guard_cap = total_cap - RESERVE
@@ -97,12 +103,16 @@ def main() -> int:
         print(f"Refused: --cap must be above {RESERVE} and at most {MAX_CAP}.")
         return 2
     case_ids, arms = args.cases.split(","), args.arms.split(",")
+    # "IC-12*3": three samples of IC-12, each its own execution and trace (ADR 0078).
+    runs = samples(case_ids)
+    # "investigator_v7.2@low": the frozen v7.2 engine at effort low (ADR 0079). Every arm gets
+    # the same thinking display, so the cells differ in effort only.
 
     from dispute_agent.api.decision_quality import at_round
     from dispute_agent.api.investigation_eval import replay
     from dispute_agent.app import build_haiku_eval_models, eval_toolbox
     from dispute_agent.infra.settings import Settings
-    from dispute_agent.modules.evals.investigation import grade, load_cases
+    from dispute_agent.modules.evals.investigation import GRADER_VERSION, grade, load_cases
 
     settings = Settings()
     if args.paid and not settings.anthropic_api_key:
@@ -118,7 +128,7 @@ def main() -> int:
     cases = {c.id: c for c in load_cases().cases}
     results: list[dict[str, Any]] = []
     stopped = ""
-    for case_id in case_ids:
+    for case_id, sample in runs:
         case = cases[case_id]
         assert not case.requires_vision and case.round == 1
         left = guard_cap - spent(logs)
@@ -145,7 +155,7 @@ def main() -> int:
                     settings,
                     cap_usd=guard_cap,
                     log_dir=logs,
-                    engine=arm,
+                    engine=arm.partition("@")[0],
                     tools=tools,
                     record=keep,
                 )
@@ -170,9 +180,13 @@ def main() -> int:
                 _orig: Any = original_post_init,
                 made: list[Any] = made,
                 content: list[dict[str, Any]] = content,
+                arm: str = arm,
             ) -> None:
                 _orig(self)
                 made.append(self)
+                # The arm's reasoning settings (ADR 0079): effort after "@", display for all.
+                self.effort = arm.partition("@")[2] or None
+                self.thinking_display = args.thinking_display
                 if not args.dry:
                     self.client = _Recording(self.client, content)  # every prompt and reply
 
@@ -191,6 +205,7 @@ def main() -> int:
                 findings=list(outcome.findings),
                 flags=list(outcome.flags),
                 vision=False,
+                question=outcome.question,
             )
             row = graded.model_dump() | {
                 "reason_code": outcome.reason_code,
@@ -223,8 +238,10 @@ def main() -> int:
             results.append(
                 {
                     "case": case_id,
+                    **({"sample": sample} if sample else {}),
                     "category": case.category,
                     "arm": arm,
+                    "effort": arm.partition("@")[2] or "default",
                     "acceptable_actions": case.acceptable,
                     "prohibited_actions": case.prohibited,
                     **{
@@ -244,8 +261,22 @@ def main() -> int:
                             "cited",
                             "flags",
                             "not_reached",
+                            # trajectory (ADR 0075)
+                            "identified",
+                            "off_target_calls",
+                            "repeated_queries",
+                            "stopped_well",
+                            "refinement_ok",
+                            "audit_wording",
+                            "contact_rule_rejections",
+                            "alternative_tested",
+                            "premature_contact",
+                            "argument_issues",
                         )
                     },
+                    # The grader's failed tool calls; "failed_calls" below is failed model calls.
+                    "failed_look_ups": row.get("failed_calls"),
+                    "question": outcome.question,
                     "tool_calls": tool_calls,
                     "model_calls": len(calls),
                     "failed_calls": sum(1 for c in calls if c.get("status") != "ok"),
@@ -285,8 +316,11 @@ def main() -> int:
     total = spent(logs)
     out = {
         "mode": "dry" if args.dry else "paid",
+        "thinking_display": args.thinking_display or "default",
+        "grader_version": GRADER_VERSION,
         "ran_at": datetime.now(UTC).isoformat(),
-        "cases": case_ids,
+        "cases": [c.split("*")[0] for c in case_ids],
+        "samples": {c.split("*")[0]: int(c.split("*")[1]) for c in case_ids if "*" in c},
         "arms": arms,
         "tool_result_chars": TOOL_RESULT_CHARS,
         "total_cap_usd": str(total_cap),
@@ -332,9 +366,51 @@ class _Messages:
         except Exception as failed:
             self._into.append({"input": sent, "output": f"no reply: {type(failed).__name__}"})
             raise
-        reply = "".join(getattr(b, "text", "") for b in getattr(response, "content", []))
-        self._into.append({"input": sent, "output": reply})
+        blocks = list(getattr(response, "content", []) or [])
+        reply = "".join(getattr(b, "text", "") for b in blocks)
+        usage = getattr(response, "usage", None)
+        self._into.append(
+            {
+                "input": sent,
+                "output": reply,
+                # Observation only (ADR 0077, D2): what the reply held and what was billed, so
+                # output tokens can be attributed to text or to model-side reasoning.
+                # Written by another model; never the agent's exact reasoning (ADR 0079).
+                "reasoning_summary": "\n".join(
+                    str(getattr(b, "thinking", "") or "")
+                    for b in blocks
+                    if getattr(b, "type", "") == "thinking" and getattr(b, "thinking", "")
+                ),
+                "reply_blocks": [
+                    {
+                        "type": str(getattr(b, "type", "")),
+                        "chars": len(
+                            str(getattr(b, "text", None) or getattr(b, "thinking", None) or "")
+                        ),
+                    }
+                    for b in blocks
+                ],
+                "usage": usage.model_dump(mode="json") if hasattr(usage, "model_dump") else None,
+                "request_controls": {
+                    k: kwargs[k] for k in ("thinking", "max_tokens") if k in kwargs
+                }
+                | {
+                    "output_config_keys": sorted((kwargs.get("output_config") or {}).keys()),
+                    "effort": (kwargs.get("output_config") or {}).get("effort"),
+                },
+            }
+        )
         return response
+
+
+def samples(case_ids: list[str]) -> list[tuple[str, int]]:
+    """["IC-12*2", "IC-27"] -> [("IC-12", 1), ("IC-12", 2), ("IC-27", 0)]: 0 = not repeated."""
+    out: list[tuple[str, int]] = []
+    for entry in case_ids:
+        case, _, times = entry.partition("*")
+        n = int(times) if times else 0
+        out += [(case, k) for k in range(1, n + 1)] if n else [(case, 0)]
+    return out
 
 
 def _plain(value: Any) -> str:

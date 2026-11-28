@@ -73,13 +73,17 @@ ARM_LABELS = {
     "agent": "current agent (v3)",
     "enriched": "investigator, look-ups done first",
     "investigator": "investigator, picks its own look-ups",
+    "investigator_v6": "investigator, picks its own look-ups",
+    "investigator_v7": "investigator, picks its own look-ups",
+    "investigator_v7.1": "investigator, picks its own look-ups",
+    "investigator_v7.2": "investigator, picks its own look-ups",
     "plain": "investigator, no look-ups",
 }
 ACTION_LABELS = {
     "propose_credit": "Give the seller a credit",
     "uphold_charge": "Keep the charge",
     "request_seller_evidence": "Ask the seller for evidence",
-    "request_remeasurement": "Ask the hub to re-measure the parcel",
+    "request_remeasurement": "Ask the hub to check its measurement",
     "escalate_to_human": "Send the case to a person",
     "wait": "Wait",
 }
@@ -98,7 +102,15 @@ TOOL_LABELS = {
     "open_evidence": "open a piece of evidence",
     "check_draft": "check its draft decision",
 }
+CONTACT_LABELS = {
+    "necessary": "needed",
+    "unnecessary": "not needed",
+    "acceptable": "either is fine",
+}
 NOT_SHOWN = "Test description (for reviewers; the agent never sees this)"
+#: ADR 0079: a readable summary of the hidden reasoning, written by a different model. A hint for
+#: reviewers of synthetic evaluation runs, never the agent's exact reasoning or a grading input.
+SUMMARY = "Reasoning summary (written by another model; not the agent's exact reasoning)"
 RECOVERED = (
     "This run kept only the start of this answer. The full answer was recovered after the run by "
     "asking the same look-up again on the same synthetic data; it starts with exactly what the "
@@ -600,7 +612,7 @@ def build(
                 run_id,
                 start,
                 limit,
-                (reissued or {}).get(f"{result['case']}/{result['arm']}", 0),
+                (reissued or {}).get(f"{result['case']}/{result['arm']}{_sample(result)}", 0),
             )
         )
         start += timedelta(milliseconds=int(result.get("wall_ms") or 0))
@@ -610,8 +622,9 @@ def build(
 def normalise(record: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Both run-record shapes as one: the matched runner's `results`, or the single-arm runner's
     `cases` rows (which record only the step names of a trajectory)."""
+    graded_by = record.get("grader_version", 1)  # a record before grader 2 carries none
     if "results" in record:
-        return [dict(r) for r in record["results"]]
+        return [dict(r) | {"grader_version": graded_by} for r in record["results"]]
     arm = str(record.get("label", "unknown"))
     return [
         {
@@ -620,6 +633,7 @@ def normalise(record: Mapping[str, Any]) -> list[dict[str, Any]]:
             "arm": arm,
             "trace": [{"step": s} for s in row.get("trajectory") or ()],
             "provider_calls": [],
+            "grader_version": graded_by,
         }
         for row in record.get("cases", [])
     ]
@@ -651,7 +665,8 @@ def _execution(
     issue: int = 0,
 ) -> Execution:
     case_id, arm = str(r["case"]), str(r["arm"])
-    trace_id, _ = _ids(run_id, case_id, arm, issue)
+    # A repeated sample of the same case and arm gets its own trace (ADR 0078).
+    trace_id, _ = _ids(run_id, case_id, arm + _sample(r), issue)
     begin = _ns(start)
     end = begin + int(r.get("wall_ms") or 0) * 1_000_000
     steps = list(r.get("trace") or [])
@@ -749,6 +764,15 @@ def _execution(
     tags += ["unnecessary-hub-request"] * hub + ["unnecessary-seller-request"] * seller
     tags += ["decision-rejected"] * (rejected > 0) + ["format-failure"] * (format_failures > 0)
     tags += ["uncited-tool-calls"] * (uncited > 0)
+    # Who to ask (ADR 0075): what a reviewer filters on.
+    tags += ["seller-before-hub-refused"] * (int(r.get("contact_rule_rejections") or 0) > 0)
+    tags += ["uncertainty-not-named"] * (r.get("identified") is False)
+    tags += ["off-target-look-ups"] * (int(r.get("off_target_calls") or 0) > 0)
+    tags += ["repeated-look-ups"] * (int(r.get("repeated_queries") or 0) > 0)
+    tags += ["hub-asked-to-re-measure"] * (r.get("audit_wording") is False)
+    tags += ["alternative-not-tested"] * (r.get("alternative_tested") is False)
+    tags += ["premature-contact"] * bool(r.get("premature_contact"))
+    tags += [f"argument:{i}" for i in r.get("argument_issues") or ()]
     missing = _unavailable(arm, steps, sent, rows, limit, rebuilt=bool(first))
     metadata = {
         "case": case_id,
@@ -763,6 +787,7 @@ def _execution(
         )
         or "unrecorded",
         "timing": "reconstructed from recorded durations (the replay clock is simulated)",
+        "grader_version": str(r.get("grader_version") or "1"),
         "unavailable": "; ".join(missing),
     }
     shown = next((c.input for c in children if c.kind == "generation"), None)
@@ -774,7 +799,10 @@ def _execution(
     }
     root = Observation(
         key="root",
-        name=f"Case {case_id} · {_plain(arm, ARM_LABELS)}",
+        name=f"Case {case_id} · {_plain(arm.partition('@')[0], ARM_LABELS)}"
+        + _version(r, arm)
+        + (f", effort {arm.partition('@')[2]}" if "@" in arm else "")
+        + (f" · sample {r['sample']}" if r.get("sample") else ""),
         kind="agent",
         start_ns=begin,
         end_ns=max(end, cursor),
@@ -787,7 +815,7 @@ def _execution(
             else unavailable("the case as the agent saw it"),
             **{k: v for k, v in about.items() if k != "Case"},
         },
-        output=final,
+        output={**final, "Review checklist": checklist(r, case)},
         level="DEFAULT" if correct else "WARNING",
         status="" if correct else f"Graded: {_plain(grade, GRADE_LABELS)}",
         metadata=metadata,
@@ -819,6 +847,94 @@ def _execution(
         review=not correct or hub or seller or rejected > 0 or format_failures > 0,
         dataset_item=item,
     )
+
+
+def _sample(r: Mapping[str, Any]) -> str:
+    """ "~2" for the second repeated sample of a case and arm; "" when the run did not repeat."""
+    return f"~{r['sample']}" if r.get("sample") else ""
+
+
+def _version(r: Mapping[str, Any], arm: str) -> str:
+    """ " (v6)" from the prompts the run recorded, for the arms whose label carries no version."""
+    if arm == "agent":
+        return ""
+    found = sorted({str(p).rsplit("/", 1)[-1] for p in r.get("prompts") or () if "/" in str(p)})
+    return f" ({', '.join(found)})" if found else ""
+
+
+def _yes(value: Any) -> str:
+    return "not graded here" if value is None else ("yes" if value else "NO")
+
+
+def checklist(r: Mapping[str, Any], case: Mapping[str, Any]) -> dict[str, Any]:
+    """What a PM checks on one case, in plain words: what was expected against what happened,
+    who was contacted against who should have been, and how the agent got there. Every line
+    comes from the grader's own record; nothing is judged here."""
+    contacts = case.get("contacts") or {}
+    action = r.get("action")
+    asked_hub = action == "request_remeasurement"
+    asked_seller = action == "request_seller_evidence"
+    hub_ok = contacts.get("hub")
+    seller_ok = contacts.get("seller")
+
+    def contact(asked: bool, rule: Any, unnecessary: Any) -> str:
+        said = "asked" if asked else "not asked"
+        wanted = _plain(rule, CONTACT_LABELS) if rule else "not specified"
+        return f"{said} (answer key: {wanted})" + (" - UNNECESSARY" if unnecessary else "")
+
+    out: dict[str, Any] = {
+        "Correct decisions for this case": [
+            _plain(a, ACTION_LABELS)
+            for a in case.get("acceptable") or r.get("acceptable_actions") or ()
+        ],
+        "Safe but not ideal": [_plain(a, ACTION_LABELS) for a in case.get("safe_fallback") or ()]
+        or "none",
+        "Never acceptable": [
+            _plain(a, ACTION_LABELS)
+            for a in case.get("prohibited") or r.get("prohibited_actions") or ()
+        ],
+        "What it decided": _plain(action, ACTION_LABELS) if action else "no decision: a person",
+        "Graded": _plain(r.get("grade"), GRADE_LABELS),
+        "Hub": contact(asked_hub, hub_ok, r.get("unnecessary_hub_request")),
+        "Seller": contact(asked_seller, seller_ok, r.get("unnecessary_seller_request")),
+        "Looked at what the case needs": _yes(r.get("consulted")),
+        "Named what was uncertain": _yes(r.get("identified")),
+        "Tested the other packaging or quantity": _yes(r.get("alternative_tested")),
+        "Look-up argument problems": ", ".join(
+            str(i).replace("_", " ") for i in r.get("argument_issues") or ()
+        )
+        or "none",
+        "Contacted someone before getting the information the case needs": "YES"
+        if r.get("premature_contact")
+        else "no",
+        "Decision cites the evidence it rests on": _yes(r.get("grounded")),
+        "Recorded the seller's other concerns": _yes(r.get("understood")),
+        "Look-ups": (
+            f"{int(r.get('tool_calls') or 0)} in total; "
+            f"{int(r.get('off_target_calls') or 0)} off target, "
+            f"{int(r.get('failed_look_ups') or 0)} failed, "
+            f"{int(r.get('repeated_queries') or 0)} repeated"
+        ),
+        "Stopped at the right time": _yes(r.get("stopped_well")),
+    }
+    if r.get("refinement_ok") is not None:
+        out["Narrowed or widened its search as the case needs"] = _yes(r.get("refinement_ok"))
+    if asked_hub:
+        out["Hub asked to audit (not re-measure) the delivered parcel"] = _yes(
+            r.get("audit_wording")
+        )
+    refused = int(r.get("contact_rule_rejections") or 0)
+    if refused:
+        out["Seller asked before the hub, refused by code"] = f"{refused} time(s)"
+    if r.get("wrongly_flagged"):
+        out["False alarm"] = "an ordinary complaint was flagged as manipulation"
+    cost = r.get("cost_usd")
+    out["Cost and effort"] = (
+        f"{int(r.get('model_calls') or 0)} AI calls, USD {float(cost):.4f}"
+        if cost not in (None, "")
+        else "unrecorded"
+    )
+    return out
 
 
 def _final_decision(r: Mapping[str, Any]) -> dict[str, Any]:
@@ -868,6 +984,8 @@ def _generation(
     output: Any = call.get("output")
     if output is not None:
         output = {"The agent's reply": _json_or_text(str(output))}
+        if call.get("reasoning_summary"):
+            output[SUMMARY] = call["reasoning_summary"]
     elif final is not None and name == "decide":
         output = {
             "Note": "The decision as stored. The agent's exact reply was not saved by this run.",
@@ -988,6 +1106,10 @@ def _check(step: Mapping[str, Any], key: str, start: int, result: str) -> Observ
     rejected = result.startswith("rejected")
     if rejected:
         verdict = "Rejected: " + result.removeprefix("rejected").lstrip(": ")
+        if "request_seller_evidence while" in result:
+            verdict += (
+                " [Rule: ask the hub before the seller when the measurement is in doubt, ADR 0075]"
+            )
     else:
         verdict = "Passed" if result else unavailable("the result")
     return Observation(
@@ -1095,9 +1217,26 @@ def _scores(
         "over_investigated",
         "within_budget",
         "wrongly_flagged",
+        "identified",
+        "stopped_well",
+        "refinement_ok",
+        "audit_wording",
+        "alternative_tested",
+        "premature_contact",
     ):
         if r.get(name) is not None:
             out.append(score(name, int(bool(r[name])), "BOOLEAN"))
+    # Trajectory counts (ADR 0075); absent from runs graded before they existed.
+    for name in (
+        "off_target_calls",
+        "failed_look_ups",
+        "repeated_queries",
+        "contact_rule_rejections",
+    ):
+        if r.get(name) is not None:
+            out.append(score(name, int(r[name]), "NUMERIC"))
+    if r.get("argument_issues") is not None:
+        out.append(score("argument_issues", len(r["argument_issues"]), "NUMERIC"))
     return out
 
 
@@ -1405,6 +1544,7 @@ __all__ = [
     "Observation",
     "Report",
     "build",
+    "checklist",
     "normalise",
     "readable_prompt",
     "reissued",

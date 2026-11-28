@@ -21,7 +21,14 @@ from sqlalchemy import text
 
 from dispute_agent.api import scenario_runner as runner
 from dispute_agent.api.decision_quality import at_round
-from dispute_agent.modules.evals.investigation import Case, Graded, grade, load_cases, summary
+from dispute_agent.modules.evals.investigation import (
+    GRADER_VERSION,
+    Case,
+    Graded,
+    grade,
+    load_cases,
+    summary,
+)
 from dispute_agent.modules.evals.scenarios.catalogue import Scenario, script
 
 if TYPE_CHECKING:
@@ -39,6 +46,8 @@ class Outcome:
     not_reached: str = ""
     findings: tuple[dict[str, Any], ...] = ()
     flags: tuple[str, ...] = ()
+    #: The hub request's question, as code finally set it.
+    question: str | None = None
 
 
 def replay(case: Case, models: Any) -> Outcome:
@@ -75,6 +84,7 @@ def replay(case: Case, models: Any) -> Outcome:
         rationale=str(parsed.get("rationale", "")),
         findings=tuple(parsed.get("findings") or ()),
         flags=tuple(parsed.get("manipulation_flags") or ()),
+        question=(parsed.get("action_parameters") or {}).get("remeasurement_question"),
     )
 
 
@@ -101,6 +111,7 @@ def run(
             findings=list(outcome.findings),
             flags=list(outcome.flags),
             vision=vision,
+            question=outcome.question,
         )
         graded.append(result)
         rows.append(
@@ -119,6 +130,7 @@ def run(
         "label": label,
         "ran_at": datetime.now(UTC).isoformat(),
         "commit": _commit(),
+        "grader_version": GRADER_VERSION,
         "summary": summary(graded),
         "cases": rows,
     }

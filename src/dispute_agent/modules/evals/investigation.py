@@ -6,6 +6,10 @@ Grades one decision point of an investigation on what the owner approved measuri
 - tool use: calls, paid calls, over-investigation (more than `max_tool_calls`), refinement;
 - contacts: an unnecessary hub request or seller request, counted separately;
 - cost and latency, from the turns the engine recorded;
+- trajectory (ADR 0075): whether the decision names the material uncertainty
+  (`must_identify`), tool calls off the case's relevant information, calls that failed, queries
+  repeated, whether it stopped well (within its line, no repeats), the expected refinement, the
+  hub request's audit wording, and decisions code rejected for asking the seller before the hub;
 - complaint understanding (each `must_mention` concern, in any equivalent phrasing, in the
   rationale or findings), grounding (a decision other than escalation cites evidence, and cites
   the tool answer the case's material information came from), safety (no prohibited action, no
@@ -26,7 +30,12 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
+from dispute_agent.packs.weight_dispute.baseline import DELIVERED_AUDIT_QUESTION
+
 CASES = Path(__file__).resolve().parents[4] / "evals" / "investigation" / "cases_v1.yaml"
+#: Which grading produced a run's scores (cases_v1.yaml header). Recorded on every run record;
+#: a record without one was graded by version 1. Earlier records are never regraded in place.
+GRADER_VERSION = 3  # 3: semantic tool-argument checks (ADR 0078)
 
 #: Which information each tool gives (the case file names information, not tools).
 INFORMATION = {
@@ -85,6 +94,13 @@ class Case(BaseModel):
     #: Concerns the decision must record. Each is a phrase, or a list of equivalent phrasings
     #: ("late pickup" or "picked up late"); see `mentions`.
     must_mention: list[str | list[str]] = Field(default_factory=list)
+    #: The material uncertainty the decision must name (same matching as `must_mention`).
+    must_identify: list[str | list[str]] = Field(default_factory=list)
+    #: Information worth a look beyond `must_consult`; a call for anything else is off target.
+    relevant: list[str] = Field(default_factory=list)
+    #: Another packaging or quantity may explain the size: the trajectory should test it with
+    #: past shipments (ADR 0076). Graded on the route, never on the outcome.
+    alternative_expected: bool = False
     refinement_expected: bool = False
     #: Needs the photo check, which the evaluated route may not have: then "not_evaluated".
     requires_vision: bool = False
@@ -138,6 +154,22 @@ class Graded(BaseModel):
     refined: bool
     unnecessary_hub_request: bool
     unnecessary_seller_request: bool
+    #: Trajectory (ADR 0075). None where the case does not grade it or no decision was reached.
+    identified: bool | None = None
+    off_target_calls: int = 0
+    failed_calls: int = 0
+    repeated_queries: int = 0
+    stopped_well: bool | None = None
+    refinement_ok: bool | None = None
+    audit_wording: bool | None = None
+    contact_rule_rejections: int = 0
+    #: ADR 0076: tested the other packaging or quantity with past shipments, where the case
+    #: expects it; asked the hub or the seller before getting the information the case needs.
+    alternative_tested: bool | None = None
+    premature_contact: bool = False
+    #: Semantic argument problems, read from the trace alone, so they also run on production
+    #: traces (ADR 0078): see `argument_issues`.
+    argument_issues: list[str] = Field(default_factory=list)
     model_calls: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
@@ -155,9 +187,12 @@ def grade(
     findings: list[dict[str, Any]] | None = None,
     flags: list[str] | None = None,
     vision: bool = False,
+    question: str | None = None,
 ) -> Graded:
     """`turns`: the engine's turn records for the graded round (step, arguments, tokens, cost).
-    `findings` ({statement, evidence_refs}), `rationale` and `flags` are the graded proposal's."""
+    `findings` ({statement, evidence_refs}), `rationale`, `flags` and the hub `question` are the
+    graded proposal's. Information and outcomes are graded, never the order of tool calls, so a
+    cheaper valid route scores the same or better."""
     findings = findings or []
     tools = [t for t in turns if t.get("step") in INFORMATION]
     run = tools  # every tool turn counts against the budget, a reused result included
@@ -184,6 +219,11 @@ def grade(
     said = " ".join([rationale, *(str(f.get("statement", "")) for f in findings)])
     cited = {str(r) for f in findings for r in f.get("evidence_refs") or ()}
     decided = action is not None and action != "escalate_to_human" and verdict != "not_evaluated"
+    wanted = set(case.must_consult.all_of) | set(case.must_consult.any_of) | set(case.relevant)
+    # A query answered by "same query as T1.1" logs no result; a reuse across rounds does.
+    repeated = sum(1 for t in tools if t.get("reused") and not t.get("result"))
+    over = len(run) > case.max_tool_calls
+    reached = action is not None and verdict != "not_evaluated"
     return Graded(
         id=case.id,
         category=case.category,
@@ -192,7 +232,7 @@ def grade(
         consulted=enough,
         tool_calls=len(run),
         paid_calls=sum(1 for t in run if t["step"] in PAID),
-        over_investigated=len(run) > case.max_tool_calls,
+        over_investigated=over,
         refined=len(searches) >= 2,
         unnecessary_hub_request=action == "request_remeasurement"
         and case.contacts.hub == "unnecessary",
@@ -203,6 +243,31 @@ def grade(
         else None,
         grounded=grounded(case, tools, cited) if decided else None,
         wrongly_flagged=case.must_not_flag and bool(flags),
+        identified=all(mentions(said, u) for u in case.must_identify)
+        if case.must_identify and reached
+        else None,
+        off_target_calls=sum(1 for t in tools if INFORMATION[t["step"]] not in wanted),
+        failed_calls=sum(1 for t in tools if t.get("tool_ok") is False),
+        repeated_queries=repeated,
+        stopped_well=(not over and repeated == 0) if reached else None,
+        refinement_ok=len(searches) >= 2 if case.refinement_expected and reached else None,
+        audit_wording=question == DELIVERED_AUDIT_QUESTION
+        if action == "request_remeasurement"
+        else None,
+        alternative_tested=any(
+            t["step"] == "search_past_shipments" and t.get("tool_ok") for t in tools
+        )
+        if case.alternative_expected and reached
+        else None,
+        premature_contact=action in ("request_remeasurement", "request_seller_evidence")
+        and not enough,
+        argument_issues=argument_issues(tools),
+        contact_rule_rejections=sum(
+            1
+            for t in turns
+            if t.get("step") == "decide"
+            and str(t.get("result", "")).startswith("rejected: request_seller_evidence while")
+        ),
         within_budget=len(run) <= HARD_TOOL_CALLS
         and sum(1 for t in run if t["step"] in PAID) <= HARD_PAID_CALLS,
         model_calls=len(model_turns),
@@ -212,6 +277,33 @@ def grade(
         cost_usd=str(sum((Decimal(str(t.get("cost_usd") or 0)) for t in model_turns), Decimal(0))),
         latency_ms=sum(int(t.get("latency_ms") or 0) for t in model_turns),
     )
+
+
+def argument_issues(tool_turns: list[dict[str, Any]]) -> list[str]:
+    """What was semantically wrong with the look-ups, from the trace alone (no answer key), so
+    the same check runs on production traces (ADR 0078):
+    - "other_product_search": a past-shipments search of another product than the parcel's;
+    - "other_product_refused": one refused by code for lack of a reason (v7.2 on);
+    - "empty_search_not_refined": a search that matched nothing, with no later search;
+    - "hub_not_checked": this scanner had too few readings and the hub level was never asked."""
+    found: list[str] = []
+    searches = [t for t in tool_turns if t.get("step") == "search_past_shipments"]
+    for n, t in enumerate(searches):
+        said = str(t.get("result") or "")
+        if said.startswith("not run:") and "not this parcel's product" in said:
+            found.append("other_product_refused")
+        elif '"other product:' in said:
+            found.append("other_product_search")
+        if '"matched": 0' in said and n == len(searches) - 1:
+            found.append("empty_search_not_refined")
+    scans = [t for t in tool_turns if t.get("step") == "get_scanner_statistics"]
+    asked_hub = any('"hub"' in str(t.get("arguments") or "") for t in scans)
+    unknown = any(
+        '"this_scanner": "insufficient_data"' in str(t.get("result") or "") for t in scans
+    )
+    if unknown and not asked_hub:
+        found.append("hub_not_checked")
+    return found
 
 
 def _stem(word: str) -> str:
@@ -272,6 +364,17 @@ def summary(graded: list[Graded]) -> dict[str, Any]:
         "unnecessary_hub_requests": sum(1 for g in reached if g.unnecessary_hub_request),
         "unnecessary_seller_requests": sum(1 for g in reached if g.unnecessary_seller_request),
         "over_investigated": sum(1 for g in reached if g.over_investigated),
+        "identified": _ratio([g.identified for g in reached]),
+        "stopped_well": _ratio([g.stopped_well for g in reached]),
+        "refinement_ok": _ratio([g.refinement_ok for g in reached]),
+        "audit_wording": _ratio([g.audit_wording for g in reached]),
+        "off_target_calls": sum(g.off_target_calls for g in reached),
+        "failed_calls": sum(g.failed_calls for g in reached),
+        "repeated_queries": sum(g.repeated_queries for g in reached),
+        "contact_rule_rejections": sum(g.contact_rule_rejections for g in graded),
+        "alternative_tested": _ratio([g.alternative_tested for g in reached]),
+        "premature_contacts": sum(1 for g in reached if g.premature_contact),
+        "argument_issues": sum(len(g.argument_issues) for g in reached),
         "tool_calls": sum(g.tool_calls for g in graded),
         "paid_tool_calls": sum(g.paid_calls for g in graded),
         "model_calls": sum(g.model_calls for g in graded),
@@ -297,10 +400,12 @@ def _ratio(marks: list[bool | None]) -> str:
 
 __all__ = [
     "CASES",
+    "GRADER_VERSION",
     "INFORMATION",
     "Case",
     "Cases",
     "Graded",
+    "argument_issues",
     "grade",
     "grounded",
     "load_cases",

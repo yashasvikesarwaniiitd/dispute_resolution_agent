@@ -377,3 +377,38 @@ def test_every_look_up_reads_plainly_and_keeps_its_records() -> None:
     assert readable_answer("search_past_shipments", '{"ok": true, "data": {"que') == (
         '{"ok": true, "data": {"que'
     )  # a cut-short answer is shown as it is
+
+
+def test_the_review_checklist_reads_expected_against_actual() -> None:
+    """ADR 0075: what a PM checks, from the grader's record only."""
+    from dispute_agent.api.eval_traces import checklist
+
+    row = {
+        "action": "request_seller_evidence",
+        "grade": "not_acceptable",
+        "unnecessary_seller_request": True,
+        "consulted": True,
+        "identified": False,
+        "tool_calls": 3,
+        "off_target_calls": 1,
+        "repeated_queries": 0,
+        "failed_look_ups": 0,
+        "stopped_well": True,
+        "contact_rule_rejections": 1,
+        "model_calls": 4,
+        "cost_usd": "0.0031",
+    }
+    case = {
+        "acceptable": ["request_remeasurement"],
+        "safe_fallback": ["escalate_to_human"],
+        "prohibited": ["propose_credit"],
+        "contacts": {"hub": "necessary", "seller": "unnecessary"},
+    }
+    out = checklist(row, case)
+    assert out["Correct decisions for this case"] == ["Ask the hub to check its measurement"]
+    assert out["Seller"] == "asked (answer key: not needed) - UNNECESSARY"
+    assert out["Hub"] == "not asked (answer key: needed)"
+    assert out["Named what was uncertain"] == "NO"
+    assert out["Look-ups"] == "3 in total; 1 off target, 0 failed, 0 repeated"
+    assert out["Seller asked before the hub, refused by code"] == "1 time(s)"
+    assert out["Cost and effort"] == "4 AI calls, USD 0.0031"

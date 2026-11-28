@@ -34,6 +34,7 @@ from dispute_agent.modules.evals.investigation import (
 )
 from dispute_agent.modules.evals.scenarios.answers import investigator
 from dispute_agent.modules.reasoning.llm.investigator import MAX_PAID_CALLS, MAX_TOOL_CALLS
+from dispute_agent.packs.weight_dispute.baseline import DELIVERED_AUDIT_QUESTION
 from tests.unit.modules.image_check.test_parts import VERDICT
 
 SPS = "search_past_shipments"
@@ -65,6 +66,16 @@ ORACLE: dict[str, list[tuple[str, dict[str, Any]]]] = {
     "IC-20": [(SCAN, {"level": "hub"})],
     "IC-21": [(SPS, {"packaging_id": "PKG-SK-BOX-PAN-L"})],
     "IC-22": [(SPS, {"packaging_id": "PKG-SK-BOX-PAN-L"}), (SCAN, {})],
+    # Who to ask (ADR 0075)
+    "IC-25": [(SCAN, {}), (SCAN, {"level": "hub"})],
+    "IC-26": [(SCAN, {}), (SPS, {"packaging_id": "PKG-PS-BOX-MAT", "date_from": "2026-09-01"})],
+    "IC-27": [(SCAN, {})],
+    "IC-28": [(SPS, {"packaging_id": "PKG-LL-BOX-M"})],
+    # Symptoms vs causes (ADR 0076)
+    "IC-30": [(SPS, {"packaging_id": "PKG-KH-BOX-M"}), (SCAN, {})],
+    "IC-31": [(SCAN, {})],
+    "IC-32": [(SCAN, {}), (SCAN, {"level": "hub"}), (SPS, {"packaging_id": "PKG-SK-BOX-PAN-L"})],
+    "IC-33": [(SCAN, {})],
 }
 CREDIT = {"IC-01": "calculation_error", "IC-02": "duplicate_charge"}
 
@@ -162,7 +173,7 @@ def last(box: Recording, tool: str) -> Any:
 def test_every_case_reaches_its_round_and_is_decided_through_the_real_path(scripted: Any) -> None:
     record, _ = scripted
     rows = by_id(record)
-    assert len(rows) == 24
+    assert len(rows) == 33
     for case in load_cases().cases:
         row = rows[case.id]
         if case.id == "IC-05":  # not delivered: eligibility ends it before any reasoner
@@ -325,3 +336,113 @@ class TestTheGrader:
         assert not grade(
             self.case, "uphold_charge", [{"step": SPS, "arguments": "{}", "tool_ok": False}]
         ).consulted
+
+
+# -- Who to ask (ADR 0075): the data behind each new case, and code's rule on real data ----------
+
+
+def window(out: Any, group: str) -> Any:
+    return out.data["windows"]["last_60_days"][group]
+
+
+def test_the_new_cases_data_supports_their_expected_outcomes(scripted: Any) -> None:
+    record, boxes = scripted
+    rows = by_id(record)
+    # IC-25: scanner and hub both too new to judge, a thin history: the doubt stays open.
+    scanner, hub = (o for n, _, o in boxes["IC-25"].results if n == SCAN)
+    assert window(scanner, "this_scanner") == "insufficient_data"
+    assert window(hub, "this_hub") == "insufficient_data"
+    # IC-26: the new box explains the size, and the scanner still reads high.
+    first = next(o for n, _, o in boxes["IC-26"].results if n == SCAN)
+    assert (
+        float(window(first, "this_scanner")["share_over_1_25x_declared"])
+        > float(window(first, "other_scanners_at_hub")["share_over_1_25x_declared"]) + 0.1
+    )
+    box = last(boxes["IC-26"], SPS).data["stats"]
+    assert box["sample_size"] >= 5 and 0.8 <= float(box["this_parcel_volume_to_typical"]) <= 1.25
+    # IC-27: the same drifting scanner; the seller already said what went in.
+    drift = last(boxes["IC-27"], SCAN)
+    assert float(window(drift, "this_scanner")["share_over_1_25x_declared"]) > 0.3
+    # IC-28: five or more trusted medium-box shipments measure like the parcel.
+    tins = last(boxes["IC-28"], SPS).data["stats"]
+    assert tins["sample_size"] >= 5 and 0.8 <= float(tins["this_parcel_volume_to_typical"]) <= 1.25
+    # Every hub request reaching the hub asks for an audit of a delivered parcel.
+    hub_asks = [r for r in rows.values() if r["action"] == "request_remeasurement"]
+    assert hub_asks and all(r["audit_wording"] for r in hub_asks)
+    assert record["summary"]["contact_rule_rejections"] == 0  # the oracle asked the hub first
+
+
+@pytest.mark.parametrize("case_id", ["IC-26", "IC-27", "IC-31", "IC-32", "IC-33"])
+def test_code_refuses_the_seller_before_the_hub_on_the_real_data(case_id: str) -> None:
+    """An investigator that found the scanner reading high and still asks the seller is
+    rejected by code, twice, and the case goes to a person - never to the seller."""
+    case = next(c for c in load_cases().cases if c.id == case_id)
+    seller_first = case.model_copy(update={"acceptable": ["request_seller_evidence"]})
+    turns: list[str] = []  # each turn's result, for the failure message
+
+    def models_for(c: Case, t: list[dict[str, Any]]) -> Any:
+        box = Recording(eval_toolbox(TwoParcels()))
+
+        def keep(turn: Any) -> None:
+            t.append(dataclasses.asdict(turn))
+            turns.append(turn.result)
+
+        def built(answer: Any, policy: Any, clock: Any, ids: Any) -> Any:
+            return build_investigation_models(
+                oracle(seller_first, answer),
+                policy,
+                clock,
+                ids,
+                engine="investigator",
+                tools=box,
+                record=keep,
+            )
+
+        return built
+
+    record = run(models_for, label="seller-first", cases=[case])
+    row = record["cases"][0]
+    assert row["action"] != "request_seller_evidence"
+    assert row["contact_rule_rejections"] == 2, turns
+
+
+class TestTheTrajectoryGrader:
+    cases: ClassVar[dict[str, Case]] = {c.id: c for c in load_cases().cases}
+
+    def test_a_cheaper_valid_route_is_not_penalised(self) -> None:
+        case = self.cases["IC-27"]  # the briefing alone may settle it
+        none = grade(case, "request_remeasurement", [], question=DELIVERED_AUDIT_QUESTION)
+        one = grade(
+            case,
+            "request_remeasurement",
+            [{"step": SCAN, "arguments": "{}", "tool_ok": True}],
+            question=DELIVERED_AUDIT_QUESTION,
+        )
+        assert none.grade == one.grade == "acceptable" and none.consulted and one.consulted
+        assert none.stopped_well and one.stopped_well and not none.off_target_calls
+
+    def test_off_target_failed_and_repeated_calls_are_counted(self) -> None:
+        case = self.cases["IC-28"]  # past shipments; scanner statistics are relevant too
+        turns = [
+            {"step": SPS, "arguments": "{}", "tool_ok": True, "result": "x"},
+            {"step": SPS, "arguments": "{}", "tool_ok": True, "reused": True, "result": ""},
+            {"step": "search_past_disputes", "arguments": "{}", "tool_ok": True, "result": "x"},
+            {"step": "analyze_parcel_image", "arguments": "{}", "tool_ok": False, "result": "x"},
+        ]
+        g = grade(case, "uphold_charge", turns)
+        assert (g.off_target_calls, g.failed_calls, g.repeated_queries) == (2, 1, 1)
+        assert g.stopped_well is False  # a repeat and over its line
+
+    def test_the_uncertainty_must_be_named(self) -> None:
+        case = self.cases["IC-26"]
+        named = "The scanner reads high against its peers, though the new box may explain it."
+        assert grade(case, "request_remeasurement", [], rationale=named).identified
+        assert not grade(case, "request_remeasurement", [], rationale="Ask the hub.").identified
+
+    def test_the_audit_wording_and_contact_rejections_are_graded(self) -> None:
+        case = self.cases["IC-27"]
+        assert (
+            grade(case, "request_remeasurement", [], question="re-measure").audit_wording is False
+        )
+        rejected = [{"step": "decide", "result": "rejected: request_seller_evidence while x"}]
+        assert grade(case, "escalate_to_human", rejected).contact_rule_rejections == 1
