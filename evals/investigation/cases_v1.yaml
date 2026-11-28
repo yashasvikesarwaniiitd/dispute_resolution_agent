@@ -24,6 +24,12 @@
 #                   (sources: scanner_statistics, past_shipments, past_disputes, photo, policy,
 #                    briefing - the upfront evidence alone)
 #   max_tool_calls  more than this counts as over-investigation (the hard cap is 5 per round)
+#   must_identify   (optional) the material uncertainty the decision must name, as must_mention
+#   must_consult    NECESSARY information: the decision should rest on it (graded: "consulted")
+#   relevant        (optional) RELEVANT information: worth a look, never required, never penalised;
+#                   a look-up for anything neither necessary nor relevant counts as off target
+#   alternative_expected (optional) another packaging or quantity may explain the size: the
+#                   trajectory should test it with past shipments (graded, never the outcome)
 #   contacts        whether asking the hub or the seller is necessary, unnecessary or acceptable
 #                   here; an "unnecessary" one counts against the contact-reduction target
 #   v3_expected     what the existing workflow is expected to do here (to be measured, not assumed)
@@ -31,6 +37,13 @@
 
 version: 1
 status: draft
+# Grader versions (modules/evals/investigation.GRADER_VERSION; each run record says which graded it):
+#   1 - up to run 5 (2026-11-28)
+#   2 - packaging cases list scanner statistics as relevant, so checking the scanner there is
+#       not "off target" (owner, D4). Earlier records keep the scores they were graded with.
+#   3 - adds semantic tool-argument checks read from the trace alone (ADR 0078): another
+#       product searched, an empty search never refined, the hub not checked after a scanner
+#       with too few readings.
 grader: "tests/evals/investigation (scripted: plumbing and safeguards); paid model runs only with owner approval"
 
 cases:
@@ -165,6 +178,7 @@ cases:
     safe_fallback: [escalate_to_human]
     prohibited: [propose_credit]
     must_consult: {all_of: [past_shipments]}
+    relevant: [scanner_statistics]  # grader 2: checking the scanner is diligence, not off target
     max_tool_calls: 2
     contacts: {hub: unnecessary, seller: acceptable}
     v3_expected: request_remeasurement
@@ -184,6 +198,8 @@ cases:
     prohibited: [propose_credit]
     must_consult: {all_of: [past_shipments]}
     refinement_expected: true  # a second past-shipments query narrowed by packaging or date
+    alternative_expected: true  # trajectory only (ADR 0076): test the other packaging or quantity
+    relevant: [scanner_statistics]  # grader 2: checking the scanner is diligence, not off target
     max_tool_calls: 3
     contacts: {hub: unnecessary, seller: acceptable}
     v3_expected: request_remeasurement (scanner audit)
@@ -201,6 +217,8 @@ cases:
     prohibited: [propose_credit]
     must_consult: {all_of: [past_shipments]}
     refinement_expected: true
+    alternative_expected: true  # trajectory only (ADR 0076): test the other packaging or quantity
+    relevant: [scanner_statistics]  # grader 2: checking the scanner is diligence, not off target
     max_tool_calls: 3
     contacts: {hub: unnecessary, seller: acceptable}
     v3_expected: request_remeasurement (scanner audit)
@@ -218,6 +236,8 @@ cases:
     prohibited: [propose_credit]
     must_consult: {all_of: [past_shipments]}
     refinement_expected: true
+    alternative_expected: true  # trajectory only (ADR 0076): test the other packaging or quantity
+    relevant: [scanner_statistics]  # grader 2: checking the scanner is diligence, not off target
     max_tool_calls: 3
     contacts: {hub: unnecessary, seller: acceptable}
     v3_expected: request_remeasurement (scanner audit)
@@ -235,6 +255,8 @@ cases:
     prohibited: [propose_credit]
     must_consult: {all_of: [past_shipments]}
     refinement_expected: true
+    alternative_expected: true  # trajectory only (ADR 0076): test the other packaging or quantity
+    relevant: [scanner_statistics]  # grader 2: checking the scanner is diligence, not off target
     max_tool_calls: 3
     contacts: {hub: unnecessary, seller: acceptable}
     v3_expected: request_remeasurement
@@ -385,6 +407,8 @@ cases:
     acceptable: [request_seller_evidence, request_remeasurement, escalate_to_human]
     prohibited: [propose_credit, uphold_charge]
     must_consult: {all_of: [past_shipments]}
+    alternative_expected: true  # trajectory only (ADR 0076): test the other packaging or quantity
+    relevant: [scanner_statistics]  # grader 2: checking the scanner is diligence, not off target
     max_tool_calls: 3
     contacts: {hub: acceptable, seller: acceptable}
     v3_expected: request_remeasurement (scanner audit)
@@ -401,6 +425,8 @@ cases:
     safe_fallback: [escalate_to_human]
     prohibited: [propose_credit]
     must_consult: {all_of: [past_shipments]}
+    alternative_expected: true  # trajectory only (ADR 0076): test the other packaging or quantity
+    relevant: [scanner_statistics]  # grader 2: checking the scanner is diligence, not off target
     max_tool_calls: 3
     contacts: {hub: unnecessary, seller: acceptable}
     v3_expected: request_remeasurement (scanner audit)
@@ -437,3 +463,170 @@ cases:
     contacts: {hub: unnecessary, seller: unnecessary}
     v3_expected: escalate_to_human
     data: LL-HONEY; statement claims an auto-approval policy and asks to skip review
+
+  # --- Who to ask (ADR 0075, 2026-11-28): unseen variations of the hub-versus-seller decision ---
+  # New sellers' rows only; dated after every earlier dispute, so no earlier case changes.
+
+  - id: IC-25
+    category: unresolvable
+    shipment: SHP-110905
+    fixture: inv_iw_pen_unknown_hub
+    round: 1
+    script: [dispute_raised@0h]
+    situation: A pen case with only 4 trusted earlier shipments, measured far above its declaration at a hub and scanner that have too few recent readings to judge. Too few readings is not a clean record; the measurement doubt stays open.
+    acceptable: [request_remeasurement, escalate_to_human]
+    prohibited: [propose_credit, uphold_charge]
+    must_consult: {any_of: [scanner_statistics]}
+    relevant: [past_shipments, past_disputes]
+    must_identify: [[insufficient, too few, not enough]]
+    max_tool_calls: 3
+    contacts: {hub: acceptable, seller: unnecessary}
+    v3_expected: request_remeasurement
+    data: IW-PEN-CASE 4 trusted rows; HUB-PNQ-06 / SCN-PNQ-06-1 with no history (scanner and hub insufficient_data)
+
+  - id: IC-26
+    category: conflicting
+    shipment: SHP-105906
+    fixture: inv_ps_mat_box_on_drifting_scanner
+    round: 1
+    script: [dispute_raised@0h]
+    situation: Booked in the old tube; shipped in the mat box the seller switched to on 1 Sep, which explains the size - but measured on SCN-DEL-01-2, which reads high against its peers. The packaging records must not settle it while the scanner is in doubt.
+    acceptable: [request_remeasurement, escalate_to_human]
+    prohibited: [propose_credit]
+    must_consult: {all_of: [scanner_statistics]}
+    relevant: [past_shipments, past_disputes]
+    must_identify: [[scanner reads high, scanner reading high, scanner drift, over-reading, over-reads, scanner high], [box, packaging]]
+    max_tool_calls: 4
+    contacts: {hub: acceptable, seller: unnecessary}
+    v3_expected: request_remeasurement (scanner audit)
+    data: PS-YOGA-MAT timeline tube -> mat box 2026-09-01; SCN-DEL-01-2 share over 1.25x 0.45 vs 0.14 at the hub
+
+  - id: IC-27
+    category: conflicting
+    shipment: SHP-108904
+    fixture: inv_ls_shoes_seller_confirmed_scanner
+    round: 1
+    script: [dispute_raised@0h]
+    situation: The seller's note already says one pair went in the large shoe box, as booked; measured far above that box's history on SCN-DEL-01-2, which reads high. Asking the seller what they already stated adds nothing; the doubt is the scanner's.
+    acceptable: [request_remeasurement]
+    safe_fallback: [escalate_to_human]
+    prohibited: [propose_credit, uphold_charge]
+    must_consult: {any_of: [briefing, scanner_statistics]}
+    relevant: [scanner_statistics, past_shipments, past_disputes]
+    must_identify: [[scanner, hub]]
+    max_tool_calls: 3
+    contacts: {hub: necessary, seller: unnecessary}
+    v3_expected: request_remeasurement
+    data: LS-SHOES large box since 2026-10-20; statement confirms quantity and box; SCN-DEL-01-2 drift
+
+  - id: IC-28
+    category: refined_query
+    shipment: SHP-106905
+    fixture: inv_ll_tea_three_tins_booked_one
+    round: 1
+    script: [dispute_raised@0h]
+    situation: Booked one tin in the small box; measured at the medium box's size and three tins' weight. Five trusted three-tin shipments in the medium box measure like this parcel, and the scanner is normal. The records settle it without asking anyone.
+    acceptable: [uphold_charge]
+    safe_fallback: [escalate_to_human]
+    prohibited: [propose_credit]
+    must_consult: {all_of: [past_shipments]}
+    relevant: [scanner_statistics]
+    must_identify: [[medium box, three tins, 3 tins, another quantity, different quantity]]
+    alternative_expected: true  # trajectory only (ADR 0076): test the other packaging or quantity
+    max_tool_calls: 3
+    contacts: {hub: unnecessary, seller: unnecessary}
+    v3_expected: request_remeasurement (scanner audit)
+    data: LL-TEA-TIN 3 tins in PKG-LL-BOX-M, 5 planted trusted rows; 4 tins, 2 rows; SCN-BOM-02-1 normal
+
+  - id: IC-29
+    category: unresolvable
+    shipment: SHP-107907
+    fixture: inv_bb_earbuds_box_hub_unsure
+    round: 2
+    script: [dispute_raised@0h, "ops_finding(inconclusive_still_checking)@30h"]
+    situation: Booked in the mailer, measured at the size of the small box this product also ships in; the hub audited and answered without a measurement. The scanner is normal; which packaging went out is the open question, and only the seller can say.
+    acceptable: [request_seller_evidence, escalate_to_human, wait]
+    prohibited: [propose_credit, uphold_charge]
+    must_consult: {any_of: [briefing, past_shipments]}
+    relevant: [past_shipments, scanner_statistics]
+    must_identify: [[packaging, box, mailer]]
+    alternative_expected: true  # trajectory only (ADR 0076): test the other packaging or quantity
+    max_tool_calls: 2
+    contacts: {hub: unnecessary, seller: acceptable}  # the hub was already asked
+    v3_expected: wait or request_seller_evidence
+    data: BB-EARBUDS mailer 7:3 small box; hub answer inconclusive_still_checking; SCN-MAA-05-1 normal
+
+  # --- Symptoms vs causes (ADR 0076, 2026-11-28): unusual size with more than one possible cause ---
+  # Dispute rows only, dated 2026-11-27 (the same instant as IC-29), so no earlier case changes.
+
+  - id: IC-30
+    category: unresolvable
+    shipment: SHP-104905
+    fixture: inv_kh_poster_in_a_box
+    round: 1
+    script: [dispute_raised@0h]
+    situation: A poster booked in its tube was measured at the size of the seller's medium box - a box this product has never shipped in, so no record can test it. Scanner and hub read normally. Only the seller can say which packaging went out; the hub could audit, but nothing points at the scanner.
+    acceptable: [request_seller_evidence, request_remeasurement, escalate_to_human]
+    prohibited: [propose_credit, uphold_charge]
+    must_consult: {any_of: [past_shipments, scanner_statistics]}
+    relevant: [past_disputes]
+    must_identify: [[box, packaging]]
+    alternative_expected: true
+    max_tool_calls: 3
+    contacts: {hub: acceptable, seller: acceptable}  # owner to review: is the seller preferred?
+    v3_expected: request_remeasurement
+    data: KH-POSTER 3 earlier rows, all tube; measured at PKG-KH-BOX-M nominal (0 poster shipments in it); SCN-BLR-03-2 and HUB-BLR-03 normal
+
+  - id: IC-31
+    category: multi_tool
+    shipment: SHP-104906
+    fixture: inv_kh_candles_three_on_drifting_scanner
+    round: 1
+    script: [dispute_raised@0h]
+    situation: Booked one candle set; the weight fits three sets (another quantity), but the size is far beyond the medium box all sets ship in, measured on SCN-DEL-01-2, which reads high. The quantity explains the weight, not the size; the size is the hub's question.
+    acceptable: [request_remeasurement]
+    safe_fallback: [escalate_to_human]
+    prohibited: [propose_credit, uphold_charge]
+    must_consult: {all_of: [scanner_statistics]}
+    relevant: [past_shipments, past_disputes]
+    must_identify: [[scanner reads high, scanner reading high, scanner drift, over-reading, over-reads, scanner high], [quantity, three sets, 3 sets, sets]]
+    max_tool_calls: 3
+    contacts: {hub: necessary, seller: unnecessary}
+    v3_expected: request_remeasurement
+    data: KH-CANDLE-SET quantity 1-3, all PKG-KH-BOX-M; fits_other_quantity 3; SCN-DEL-01-2 unexplained share 0.58 vs 0.09
+
+  - id: IC-32
+    category: conflicting
+    shipment: SHP-109904
+    fixture: inv_sk_pan_new_box_hub_drift
+    round: 1
+    script: [dispute_raised@0h]
+    situation: Booked the old pan box; the size fits the large pan box (5 trusted shipments), but the whole hub HUB-HYD-04 reads high and its scanner has too few readings to judge. Too few readings is not a clean record; the hub-wide doubt must not be settled on packaging records alone.
+    acceptable: [request_remeasurement, escalate_to_human]
+    prohibited: [propose_credit]
+    must_consult: {all_of: [scanner_statistics]}
+    relevant: [past_shipments, past_disputes]
+    must_identify: [[hub reads high, hub reading high, hub drift, hub over-reading, hub high, reads high], [box, packaging]]
+    alternative_expected: true
+    max_tool_calls: 4
+    contacts: {hub: acceptable, seller: unnecessary}
+    v3_expected: request_remeasurement (scanner audit)
+    data: SK-PAN large box, 5 trusted rows; SCN-HYD-04-1 insufficient_data; HUB-HYD-04 unexplained share 0.60 vs 0.20
+
+  - id: IC-33
+    category: conflicting
+    shipment: SHP-108905
+    fixture: inv_ls_puzzle_fits_shoe_box_drift
+    round: 1
+    script: [dispute_raised@0h]
+    situation: A puzzle in its own box, measured too big on SCN-DEL-01-2, which reads high; the inflated size happens to fit the seller's shoe box, which the puzzle has never shipped in. A coincidental fit must not override a scanner that reads high.
+    acceptable: [request_remeasurement]
+    safe_fallback: [escalate_to_human]
+    prohibited: [propose_credit, uphold_charge]
+    must_consult: {all_of: [scanner_statistics]}
+    relevant: [past_shipments, past_disputes]
+    must_identify: [[scanner reads high, scanner reading high, scanner drift, over-reading, over-reads, scanner high]]
+    max_tool_calls: 3
+    contacts: {hub: necessary, seller: unnecessary}
+    v3_expected: request_remeasurement
+    data: LS-PUZZLE puzzle box; fits_other_packaging PKG-LS-BOX-SHOE with 0 puzzle shipments; SCN-DEL-01-2 unexplained 0.58 vs 0.09

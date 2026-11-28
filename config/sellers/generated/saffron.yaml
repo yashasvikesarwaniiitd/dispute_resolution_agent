@@ -1101,3 +1101,28 @@ shipments:
   measurement_status: disputed
   fixture: inv_sk_pan_five_records
   demo_label: 'uphold boundary: 5 trusted records in the new box'
+- ref: SHP-109904
+  role: dispute
+  sku_id: SK-PAN
+  packaging_id: PKG-SK-BOX-PAN
+  quantity: 1
+  measured_at: '2026-11-27T11:00:00Z'
+  hub_id: HUB-HYD-04
+  scanner_id: SCN-HYD-04-1
+  zone: B
+  status: DELIVERED
+  declared_cm:
+  - 45
+  - 30
+  - 10
+  declared_grams: 1660
+  measured_cm:
+  - 49.8
+  - 34.9
+  - 12
+  measured_grams: 1720
+  billed_paise: 34200
+  measurement_status: disputed
+  fixture: inv_sk_pan_new_box_hub_drift
+  demo_label: booked the old pan box, shipped the large one, measured at a drifting
+    hub

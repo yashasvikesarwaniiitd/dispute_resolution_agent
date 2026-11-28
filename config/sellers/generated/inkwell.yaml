@@ -1469,3 +1469,27 @@ shipments:
   measurement_status: disputed
   fixture: inv_iw_notebooks_scanner
   demo_label: scanner drift; same shipments on the other scanner normal
+- ref: SHP-110905
+  role: dispute
+  sku_id: IW-PEN-CASE
+  packaging_id: PKG-IW-POLY-S
+  quantity: 1
+  measured_at: '2026-11-25T11:00:00Z'
+  hub_id: HUB-PNQ-06
+  scanner_id: SCN-PNQ-06-1
+  zone: B
+  status: DELIVERED
+  declared_cm:
+  - 25
+  - 18
+  - 3
+  declared_grams: 165
+  measured_cm:
+  - 32.4
+  - 23.2
+  - 3.8
+  measured_grams: 165
+  billed_paise: 7600
+  measurement_status: disputed
+  fixture: inv_iw_pen_unknown_hub
+  demo_label: scanner and hub both too new to judge; thin history; far above declared

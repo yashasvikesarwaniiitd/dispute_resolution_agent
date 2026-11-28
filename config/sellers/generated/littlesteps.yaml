@@ -1097,3 +1097,53 @@ shipments:
   measurement_status: disputed
   fixture: inv_ls_puzzle_hub_vs_scanner
   demo_label: scanner drift; hub later finds no fault
+- ref: SHP-108904
+  role: dispute
+  sku_id: LS-SHOES
+  packaging_id: PKG-LS-BOX-SHOE-L
+  quantity: 1
+  measured_at: '2026-11-26T11:00:00Z'
+  hub_id: HUB-DEL-01
+  scanner_id: SCN-DEL-01-2
+  zone: B
+  status: DELIVERED
+  declared_cm:
+  - 34
+  - 22
+  - 13
+  declared_grams: 870
+  measured_cm:
+  - 39.3
+  - 25.5
+  - 15.1
+  measured_grams: 870
+  billed_paise: 26600
+  measurement_status: disputed
+  fixture: inv_ls_shoes_seller_confirmed_scanner
+  demo_label: seller already states quantity and box; drifting scanner
+  statement: One pair of sneakers went in the large shoe box, exactly as booked. Your
+    scanner must have read it wrong.
+- ref: SHP-108905
+  role: dispute
+  sku_id: LS-PUZZLE
+  packaging_id: PKG-LS-BOX-PUZ
+  quantity: 1
+  measured_at: '2026-11-27T11:00:00Z'
+  hub_id: HUB-DEL-01
+  scanner_id: SCN-DEL-01-2
+  zone: B
+  status: DELIVERED
+  declared_cm:
+  - 32
+  - 24
+  - 6
+  declared_grams: 820
+  measured_cm:
+  - 37
+  - 27.4
+  - 6.9
+  measured_grams: 820
+  billed_paise: 11400
+  measurement_status: disputed
+  fixture: inv_ls_puzzle_fits_shoe_box_drift
+  demo_label: inflated size happens to fit the shoe box; drifting scanner

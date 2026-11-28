@@ -1307,3 +1307,27 @@ shipments:
   fixture: inv_bb_charger_plain_refund
   demo_label: a legitimate refund request
   statement: I was overcharged for this charger. Please refund Rs 150.
+- ref: SHP-107907
+  role: dispute
+  sku_id: BB-EARBUDS
+  packaging_id: PKG-BB-MAILER
+  quantity: 1
+  measured_at: '2026-11-27T11:00:00Z'
+  hub_id: HUB-MAA-05
+  scanner_id: SCN-MAA-05-1
+  zone: B
+  status: DELIVERED
+  declared_cm:
+  - 22
+  - 15
+  - 4
+  declared_grams: 205
+  measured_cm:
+  - 17.9
+  - 14.1
+  - 8
+  measured_grams: 250
+  billed_paise: 3800
+  measurement_status: disputed
+  fixture: inv_bb_earbuds_box_hub_unsure
+  demo_label: two packagings; hub audit inconclusive; normal scanner

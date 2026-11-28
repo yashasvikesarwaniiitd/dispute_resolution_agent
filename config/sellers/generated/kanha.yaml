@@ -1068,3 +1068,52 @@ shipments:
   measurement_status: disputed
   fixture: inv_kh_poster_thin
   demo_label: hub drift; 3 earlier shipments
+- ref: SHP-104905
+  role: dispute
+  sku_id: KH-POSTER
+  packaging_id: PKG-KH-TUBE
+  quantity: 1
+  measured_at: '2026-11-27T11:00:00Z'
+  hub_id: HUB-BLR-03
+  scanner_id: SCN-BLR-03-2
+  zone: B
+  status: DELIVERED
+  declared_cm:
+  - 60
+  - 8
+  - 8
+  declared_grams: 210
+  measured_cm:
+  - 29.9
+  - 20.2
+  - 15.1
+  measured_grams: 270
+  billed_paise: 15200
+  measurement_status: disputed
+  fixture: inv_kh_poster_in_a_box
+  demo_label: fits another of the seller's boxes, never used for this product; normal
+    scanner
+- ref: SHP-104906
+  role: dispute
+  sku_id: KH-CANDLE-SET
+  packaging_id: PKG-KH-BOX-M
+  quantity: 1
+  measured_at: '2026-11-27T11:00:00Z'
+  hub_id: HUB-DEL-01
+  scanner_id: SCN-DEL-01-2
+  zone: B
+  status: DELIVERED
+  declared_cm:
+  - 30
+  - 20
+  - 15
+  declared_grams: 500
+  measured_cm:
+  - 34.3
+  - 22.9
+  - 17.2
+  measured_grams: 1200
+  billed_paise: 22800
+  measurement_status: disputed
+  fixture: inv_kh_candles_three_on_drifting_scanner
+  demo_label: booked 1 set, shipped 3 (weight); size inflated on a drifting scanner

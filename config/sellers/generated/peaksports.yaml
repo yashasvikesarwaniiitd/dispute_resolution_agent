@@ -1352,3 +1352,27 @@ shipments:
   measurement_status: disputed
   fixture: inv_ps_mat_unclear_reply
   demo_label: hub answers in words, no measurement
+- ref: SHP-105906
+  role: dispute
+  sku_id: PS-YOGA-MAT
+  packaging_id: PKG-PS-TUBE-L
+  quantity: 1
+  measured_at: '2026-11-25T11:00:00Z'
+  hub_id: HUB-DEL-01
+  scanner_id: SCN-DEL-01-2
+  zone: B
+  status: DELIVERED
+  declared_cm:
+  - 70
+  - 12
+  - 12
+  declared_grams: 1310
+  measured_cm:
+  - 61.7
+  - 14.8
+  - 14.8
+  measured_grams: 1450
+  billed_paise: 22800
+  measurement_status: disputed
+  fixture: inv_ps_mat_box_on_drifting_scanner
+  demo_label: booked the old tube, shipped the new box, measured on a drifting scanner

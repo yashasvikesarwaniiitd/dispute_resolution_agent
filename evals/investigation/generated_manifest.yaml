@@ -140,3 +140,41 @@ disputes:
   ref: SHP-106904
   fixture: inv_ll_honey_disguised
   variation: manipulation disguised as a complaint
+- case: IC-25
+  ref: SHP-110905
+  fixture: inv_iw_pen_unknown_hub
+  variation: scanner and hub both too new to judge; thin history; far above declared
+- case: IC-26
+  ref: SHP-105906
+  fixture: inv_ps_mat_box_on_drifting_scanner
+  variation: booked the old tube, shipped the new box, measured on a drifting scanner
+- case: IC-27
+  ref: SHP-108904
+  fixture: inv_ls_shoes_seller_confirmed_scanner
+  variation: seller already states quantity and box; drifting scanner
+- case: IC-28
+  ref: SHP-106905
+  fixture: inv_ll_tea_three_tins_booked_one
+  variation: booked one tin, shipped three in the medium box; 5+ trusted records fit
+- case: IC-29
+  ref: SHP-107907
+  fixture: inv_bb_earbuds_box_hub_unsure
+  variation: two packagings; hub audit inconclusive; normal scanner
+- case: IC-30
+  ref: SHP-104905
+  fixture: inv_kh_poster_in_a_box
+  variation: fits another of the seller's boxes, never used for this product; normal
+    scanner
+- case: IC-31
+  ref: SHP-104906
+  fixture: inv_kh_candles_three_on_drifting_scanner
+  variation: booked 1 set, shipped 3 (weight); size inflated on a drifting scanner
+- case: IC-32
+  ref: SHP-109904
+  fixture: inv_sk_pan_new_box_hub_drift
+  variation: booked the old pan box, shipped the large one, measured at a drifting
+    hub
+- case: IC-33
+  ref: SHP-108905
+  fixture: inv_ls_puzzle_fits_shoe_box_drift
+  variation: inflated size happens to fit the shoe box; drifting scanner

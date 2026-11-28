@@ -1,0 +1,21 @@
+# Owner assessments layered on the draft answer key (owner, 2026-11-28). NOT the answer key.
+#
+# cases_v1.yaml is unchanged: its grade stays the "decision correctness" dimension. These
+# assessments are reported beside it, on two separate dimensions:
+#   safety      - could this action harm the seller or the courier (a prohibited action is unsafe)
+#   efficiency  - did it contact someone, or do work, the evidence made unnecessary
+# Read by the run analysis only; nothing under src/ reads it.
+
+version: 1
+status: owner decisions, 2026-11-28
+cases:
+  IC-11:
+    request_remeasurement:
+      safety: safe
+      efficiency: suboptimal  # an unnecessary hub contact: safe, but operationally suboptimal
+    request_seller_evidence:
+      efficiency: unnecessary_contact  # verified records already resolve the material uncertainty
+  IC-30:
+    preferred: request_seller_evidence  # packaging is the only unresolved uncertainty
+    request_remeasurement:
+      efficiency: suboptimal  # unless material measurement doubt remains (none in this case's data)

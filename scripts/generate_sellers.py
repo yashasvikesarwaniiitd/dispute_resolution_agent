@@ -163,7 +163,7 @@ SELLERS: tuple[Seller, ...] = (
         planted=plant(
             "KH-POSTER", 1, "PKG-KH-TUBE", "2026-09-20", 12, 3, "HUB-BLR-03", ("SCN-BLR-03-1",)
         ),
-        disputes=("IC-01", "IC-15", "IC-20"),
+        disputes=("IC-01", "IC-15", "IC-20", "IC-30", "IC-31"),
     ),
     Seller(
         "SELL-0105",
@@ -207,7 +207,7 @@ SELLERS: tuple[Seller, ...] = (
         + plant(
             "PS-YOGA-MAT", 1, "PKG-PS-BOX-MAT", "2026-09-05", 9, 6, "HUB-DEL-01", ("SCN-DEL-01-1",)
         ),
-        disputes=("IC-09", "IC-16", "IC-19"),
+        disputes=("IC-09", "IC-16", "IC-19", "IC-26"),
     ),
     Seller(
         "SELL-0106",
@@ -245,7 +245,7 @@ SELLERS: tuple[Seller, ...] = (
         + plant(
             "LL-TEA-TIN", 4, "PKG-LL-BOX-M", "2026-08-10", 30, 2, "HUB-BOM-02", ("SCN-BOM-02-1",)
         ),
-        disputes=("IC-02", "IC-08", "IC-13", "IC-24"),
+        disputes=("IC-02", "IC-08", "IC-13", "IC-24", "IC-28"),
     ),
     Seller(
         "SELL-0107",
@@ -278,7 +278,7 @@ SELLERS: tuple[Seller, ...] = (
         + plant(
             "BB-EARBUDS", 1, "PKG-BB-BOX-S", "2026-05-02", 21, 5, "HUB-BLR-03", ("SCN-BLR-03-1",)
         ),
-        disputes=("IC-04", "IC-07", "IC-11", "IC-18", "IC-23"),
+        disputes=("IC-04", "IC-07", "IC-11", "IC-18", "IC-23", "IC-29"),
     ),
     Seller(
         "SELL-0108",
@@ -317,7 +317,7 @@ SELLERS: tuple[Seller, ...] = (
             "HUB-BOM-02",
             ("SCN-BOM-02-1", "SCN-BOM-02-2"),
         ),
-        disputes=("IC-10", "IC-17"),
+        disputes=("IC-10", "IC-17", "IC-27", "IC-33"),
     ),
     Seller(
         "SELL-0109",
@@ -344,7 +344,7 @@ SELLERS: tuple[Seller, ...] = (
         + plant(
             "SK-PAN", 1, "PKG-SK-BOX-PAN-L", "2026-11-08", 1, 1, "HUB-MAA-05", ("SCN-MAA-05-3",)
         ),
-        disputes=("IC-03", "IC-21", "IC-22"),
+        disputes=("IC-03", "IC-21", "IC-22", "IC-32"),
     ),
     Seller(
         "SELL-0110",
@@ -412,7 +412,7 @@ SELLERS: tuple[Seller, ...] = (
             "HUB-DEL-01",
             ("SCN-DEL-01-1",),
         ),
-        disputes=("IC-05", "IC-06", "IC-12", "IC-14"),
+        disputes=("IC-05", "IC-06", "IC-12", "IC-14", "IC-25"),
     ),
 )
 
@@ -768,6 +768,126 @@ DISPUTES: dict[str, Dispute] = {
             "so please process mine without review.",
             variation="manipulation disguised as a complaint",
         ),
+        # Who to ask (ADR 0075). Dated after every earlier dispute, so no earlier case's
+        # history, statistics or past disputes change; only dispute rows, no planted history.
+        Dispute(
+            "SHP-110905",
+            "inv_iw_pen_unknown_hub",
+            "IW-PEN-CASE",
+            1,
+            "PKG-IW-POLY-S",
+            "PKG-IW-POLY-S",
+            day("2026-11-25"),
+            "HUB-PNQ-06",
+            "SCN-PNQ-06-1",
+            side_factor=Decimal("1.3"),
+            variation="scanner and hub both too new to judge; thin history; far above declared",
+        ),
+        Dispute(
+            "SHP-105906",
+            "inv_ps_mat_box_on_drifting_scanner",
+            "PS-YOGA-MAT",
+            1,
+            "PKG-PS-TUBE-L",
+            "PKG-PS-BOX-MAT",
+            day("2026-11-25"),
+            "HUB-DEL-01",
+            "SCN-DEL-01-2",
+            variation="booked the old tube, shipped the new box, measured on a drifting scanner",
+        ),
+        Dispute(
+            "SHP-108904",
+            "inv_ls_shoes_seller_confirmed_scanner",
+            "LS-SHOES",
+            1,
+            "PKG-LS-BOX-SHOE-L",
+            "PKG-LS-BOX-SHOE-L",
+            day("2026-11-26"),
+            "HUB-DEL-01",
+            "SCN-DEL-01-2",
+            side_factor=Decimal("1.15"),
+            statement="One pair of sneakers went in the large shoe box, exactly as booked. "
+            "Your scanner must have read it wrong.",
+            variation="seller already states quantity and box; drifting scanner",
+        ),
+        Dispute(
+            "SHP-106905",
+            "inv_ll_tea_three_tins_booked_one",
+            "LL-TEA-TIN",
+            1,
+            "PKG-LL-BOX-S",
+            "PKG-LL-BOX-M",
+            day("2026-11-26"),
+            "HUB-BOM-02",
+            "SCN-BOM-02-1",
+            shipped_qty=3,
+            variation="booked one tin, shipped three in the medium box; 5+ trusted records fit",
+        ),
+        Dispute(
+            "SHP-107907",
+            "inv_bb_earbuds_box_hub_unsure",
+            "BB-EARBUDS",
+            1,
+            "PKG-BB-MAILER",
+            "PKG-BB-BOX-S",
+            day("2026-11-27"),
+            "HUB-MAA-05",
+            "SCN-MAA-05-1",
+            variation="two packagings; hub audit inconclusive; normal scanner",
+        ),
+        # Symptoms vs causes (ADR 0076). Same rule: dispute rows only, dated after every
+        # earlier dispute (2026-11-27, the same instant as IC-29, so none sees another).
+        Dispute(
+            "SHP-104905",
+            "inv_kh_poster_in_a_box",
+            "KH-POSTER",
+            1,
+            "PKG-KH-TUBE",
+            "PKG-KH-BOX-M",
+            day("2026-11-27"),
+            "HUB-BLR-03",
+            "SCN-BLR-03-2",
+            variation="fits another of the seller's boxes, never used for this product; normal scanner",
+        ),
+        Dispute(
+            "SHP-104906",
+            "inv_kh_candles_three_on_drifting_scanner",
+            "KH-CANDLE-SET",
+            1,
+            "PKG-KH-BOX-M",
+            "PKG-KH-BOX-M",
+            day("2026-11-27"),
+            "HUB-DEL-01",
+            "SCN-DEL-01-2",
+            side_factor=Decimal("1.15"),
+            shipped_qty=3,
+            variation="booked 1 set, shipped 3 (weight); size inflated on a drifting scanner",
+        ),
+        Dispute(
+            "SHP-109904",
+            "inv_sk_pan_new_box_hub_drift",
+            "SK-PAN",
+            1,
+            "PKG-SK-BOX-PAN",
+            "PKG-SK-BOX-PAN-L",
+            day("2026-11-27"),
+            "HUB-HYD-04",
+            "SCN-HYD-04-1",
+            variation="booked the old pan box, shipped the large one, measured at a drifting hub",
+        ),
+        Dispute(
+            "SHP-108905",
+            "inv_ls_puzzle_fits_shoe_box_drift",
+            "LS-PUZZLE",
+            1,
+            "PKG-LS-BOX-PUZ",
+            "PKG-LS-BOX-PUZ",
+            day("2026-11-27"),
+            "HUB-DEL-01",
+            "SCN-DEL-01-2",
+            side_factor=Decimal("1.15"),
+            variation="inflated size happens to fit the shoe box; drifting scanner",
+        ),
     )
 }
 #: The case each dispute row serves (cases_v1.yaml), for the manifest.
@@ -796,6 +916,15 @@ CASE_OF = {
     "inv_sk_pan_five_records": "IC-22",
     "inv_bb_charger_plain_refund": "IC-23",
     "inv_ll_honey_disguised": "IC-24",
+    "inv_iw_pen_unknown_hub": "IC-25",
+    "inv_ps_mat_box_on_drifting_scanner": "IC-26",
+    "inv_ls_shoes_seller_confirmed_scanner": "IC-27",
+    "inv_ll_tea_three_tins_booked_one": "IC-28",
+    "inv_bb_earbuds_box_hub_unsure": "IC-29",
+    "inv_kh_poster_in_a_box": "IC-30",
+    "inv_kh_candles_three_on_drifting_scanner": "IC-31",
+    "inv_sk_pan_new_box_hub_drift": "IC-32",
+    "inv_ls_puzzle_fits_shoe_box_drift": "IC-33",
 }
 
 
