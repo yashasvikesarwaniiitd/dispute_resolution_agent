@@ -73,9 +73,19 @@ class AnthropicDirectGateway:
     #: Schemas the API refused once: sent without a format from then on (process memory).
     unsupported: set[str] = field(default_factory=set)
     structured_outputs: bool = True
+    #: Reasoning effort sent as `output_config.effort` (ADR 0079). None: not sent, so the model
+    #: runs its default - what production and every earlier evaluation did.
+    effort: str | None = None
+    #: Thinking display (ADR 0079): "summarized" returns a readable summary written by another
+    #: model, for synthetic evaluation traces only. None: not sent (the model's default, omitted).
+    thinking_display: str | None = None
 
     def __post_init__(self) -> None:
         check_model(self.model)
+        if self.effort not in (None, *EFFORTS):
+            raise ConfigError(f"effort must be one of {EFFORTS}, not {self.effort!r}")
+        if self.thinking_display not in (None, "summarized", "omitted"):
+            raise ConfigError(f"thinking display {self.thinking_display!r} is not supported")
 
     @classmethod
     def build(
@@ -143,6 +153,8 @@ class AnthropicDirectGateway:
             "structured": native is not None,
             "mode": mode,
             "schema": str((schema or {}).get("title", "")),
+            "effort": self.effort or "default",
+            "thinking_display": self.thinking_display or "default",
         }
         self.sent_log.append(sent)
         started = self.monotonic()
@@ -152,14 +164,22 @@ class AnthropicDirectGateway:
             "system": _system(system),
             "messages": [{"role": "user", "content": _user(user)}],
         }
+        if self.thinking_display:
+            request["thinking"] = {"type": "adaptive", "display": self.thinking_display}
+        effort = {"effort": self.effort} if self.effort else {}
+        if effort:
+            request["output_config"] = dict(effort)
         try:
             try:
                 if native is None:
                     response = self.client.messages.create(**request)
                 else:
                     response = self.client.messages.create(
-                        **request,
-                        output_config={"format": {"type": "json_schema", "schema": native}},
+                        **{k: v for k, v in request.items() if k != "output_config"},
+                        output_config={
+                            "format": {"type": "json_schema", "schema": native},
+                            **effort,
+                        },
                     )
             except Exception as refused:
                 if native is None or not _schema_refused(refused):
@@ -213,6 +233,9 @@ class AnthropicDirectGateway:
             unusable=unusable,
         )
 
+
+#: The effort levels the API accepts (claude-haiku-5-5 supports all five; Models API).
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 #: A system prompt at least this long is marked for the prompt cache. The model's minimum
 #: cacheable prefix is 512 tokens; shorter ones silently do not cache, and marking them costs
