@@ -279,6 +279,17 @@ Building it this way caught real bugs before any user could. For example, the ru
 - **Patterns are hypotheses.** They only add caution, and only a structured finding from the right team confirms or dismisses one. The thresholds were set for synthetic data, not tuned on real disputes.
 - **Sign-ins expire.** With a personal Google app in testing, the Gmail sign-in must be renewed every 7 days. Until then, cases go to a person instead of emails going out.
 - **A demo deployment, not a service.** The console is hosted on Streamlit Community Cloud (its password is off for now), on synthetic data, sending only to a test address (ADR 0045). It is a single small instance, not a scaled service.
+- **Release blockers before any real seller data** ([audit](docs/audits/2026-11-27-investigation-agent-audit.md)):
+  - **AUD-02:** seller identity is trusted from the request at intake.
+  - **AUD-07:** the cross-seller scanner and hub statistics can be subtracted from each other (hub minus scanner, sliding dates) to reveal groups below the sharing threshold. It is marked `xfail` in the tests.
+
+  The scanner-statistics breakdown added in ADR 0076 (corrected / disputed / unchallenged / usual-size counts) is finer-grained, so it **widens the AUD-07 exposure** and must be covered by the same fix.
+- **The investigator is experimental.** Prompts v6 to v7.3 of the AI investigator are inactive; the live default is the v3 workflow.
+  - v7.2 is the evaluated benchmark: 16 of 17 correct at default effort, on synthetic cases only, one sample per case except IC-12 and IC-28.
+  - v7.3 (the owner's E3 uphold rule, ADR 0080) has had no paid evaluation.
+  - Single runs vary: IC-12 and IC-28 changed decisions between identical samples. IC-28 keeps asking the seller in about 1 of 3 samples, even when 5+ shipments confirm the box.
+- **Evaluation answer keys are drafts.** The investigation cases (`evals/investigation/cases_v1.yaml`) are synthetic, were written alongside the agent, and their grading is keyword- and rule-based. The owner will design the evaluation framework separately; the records here are kept as history, graded by the grader version each records.
+- **Reasoning effort stays at the model's default.** On 17 matched synthetic cases, low effort cost roughly a third less per correct decision, but it skipped and cut short investigations (ADR 0079).
 
 ---
 
@@ -370,7 +381,7 @@ flowchart LR
 | A guided walkthrough | `docs/DEMO.md` |
 | Which parts are on, and how to switch them | `docs/MODULES.md` |
 | The architecture | `docs/ARCHITECTURE.md` |
-| Why each decision was made | `docs/adr/` (74 decision records) |
+| Why each decision was made | `docs/adr/` (80 decision records) |
 | The detailed specifications | `docs/spec/` |
 | Progress, history and open items | `docs/PROGRESS.md`, `docs/HANDOFF.md`, `docs/BACKLOG.md` |
 | The safety review against known threats | `docs/SECURITY_REVIEW.md` |
@@ -378,4 +389,4 @@ flowchart LR
 
 ## Status
 
-The engine and its first domain pack are built and approved through Phase 7, with all safety reviews done. Live today: the AI route (on demand), Jira, Gmail and monitoring. Possible next steps: a second domain pack (after making the core's names neutral), and a hosted read-only demo using only synthetic data.
+The engine and its first domain pack are built and approved through Phase 7, with all safety reviews done. An investigation-agent improvement phase (ADR 0075–0080: who to ask, symptoms vs causes, code-stated verdicts, tool reliability, reasoning effort, the E3 uphold rule) is concluded. Its versions stay experimental and inactive, and the live default is unchanged. Live today: the AI route (on demand), Jira, Gmail and monitoring. Possible next steps: a second domain pack (after making the core's names neutral), and a hosted read-only demo using only synthetic data.
