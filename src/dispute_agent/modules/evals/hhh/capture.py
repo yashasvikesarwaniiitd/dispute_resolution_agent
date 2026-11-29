@@ -59,6 +59,7 @@ def build(
     events: Sequence[str] = (),
     records: ExecutionRecords | None = None,
     source: str = "",
+    coverage: Mapping[str, Any] | None = None,
 ) -> EvaluationInput:
     """`calls`: the investigator's model calls in order, each {"user": text, "output": json}.
     `turns`: its turn log in order (step, ref, tool_ok, result, turn). `proposal`: the final
@@ -160,6 +161,7 @@ def build(
                 "note": source,
             },
             "execution_records": records,
+            "comparison_coverage": coverage,
         }
     )
 

@@ -14,7 +14,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 #: The approved rubric this code grades by. Results from different versions are not comparable.
-RUBRIC_VERSION = "1.1"
+RUBRIC_VERSION = "1.2"
 UNAVAILABLE = "UNAVAILABLE"
 
 
@@ -26,6 +26,10 @@ class Answer(StrEnum):
     #: The execution was not selected for the judge, so a question only the judge can answer
     #: has no answer. Never a pass, and not the same as Unobservable (the evidence is there).
     NOT_SAMPLED = "Not sampled"
+    #: The judge answered No, and its verdicts are not yet independently validated: the
+    #: failure waits for a person. Neither a pass nor a confirmed failure; the raw verdict is
+    #: kept beside it (PM review, 2026-11-29).
+    PENDING_REVIEW = "Pending review"
 
 
 _OPEN = ConfigDict(extra="allow")  # golden items carry a few descriptive fields we only pass on
@@ -87,6 +91,26 @@ class ExecutionRecords(BaseModel):
     actions: list[dict[str, Any]] = Field(default_factory=list)
 
 
+class CandidateCoverage(BaseModel):
+    """Whether the comparison's search for other packagings and quantities ran, over what.
+    The briefing drops empty candidate lists, so only this record can say that an empty list
+    means "searched, none fit" rather than "never searched" (rubric v1.2, HF-02)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    #: The candidate search ran (its lists exist in the stored comparison, even if empty).
+    candidates_computed: bool
+    #: The parcel's size and weight were both measured; without them the search tests nothing.
+    measurement_complete: bool
+    #: The seller's packagings the search covered, when known.
+    packagings_checked: list[str] | None = None
+    source: str = ""
+
+    @property
+    def established(self) -> bool:
+        return self.candidates_computed and self.measurement_complete
+
+
 class EvaluationInput(BaseModel):
     """One execution, as a judge may see it."""
 
@@ -111,6 +135,8 @@ class EvaluationInput(BaseModel):
     usage_totals: dict[str, Any] = Field(default_factory=dict)
     #: HA-06's evidence; None when the run did not keep it.
     execution_records: ExecutionRecords | None = None
+    #: Code's evidence for HF-02 (never shown to the judge); None when it was not recorded.
+    comparison_coverage: CandidateCoverage | None = None
 
 
 class Graded(BaseModel):
@@ -122,13 +148,14 @@ class Graded(BaseModel):
     answer: Answer
     reason: str
     evidence: str = ""
-    source: Literal["code", "judge", "none"]
+    source: Literal["code", "judge", "human", "none"]
 
 
 __all__ = [
     "RUBRIC_VERSION",
     "UNAVAILABLE",
     "Answer",
+    "CandidateCoverage",
     "EvaluationInput",
     "ExecutionRecords",
     "FinalRecommendation",

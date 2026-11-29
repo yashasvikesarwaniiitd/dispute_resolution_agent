@@ -1,0 +1,19 @@
+name: hhh_judge
+version: v3
+status: inactive  # not yet calibrated (ADR 0082); runs only with allow_inactive, from calibration or the online switch
+owner: product
+purpose: >-
+  Grade one execution of the case investigator on the HHH rubric v1.1: one call answers every
+  question code cannot settle (all 17 judged questions are asked; code's answer wins where code
+  settled one). Never decides a case and never sees an expected answer.
+output_schema: schema.json
+model_requirements:
+  structured_output: true
+  tool_use: none
+max_output_tokens: 6000
+rubric_version: "1.2"
+eval_suite: evals/hhh/splits_v1.yaml (calibration side; the validation side is held out)
+changelog:
+  - "v1: initial. System prompt = grading instructions + rubric v1.1 verbatim (a test keeps them identical). No worked cases (decision 8)."
+  - "v2: after the PM review of the v1 baseline (evals/hhh/runs/hhh-calibration-all-20261129T163212Z_pm_review.md): general grading principles after the rubric (no cases); the judge context moves into the system message (system_context.md.j2) so it is cached with the instructions. Rubric unchanged."
+  - "v3: rubric v1.2 verbatim; asked only the questions code did not settle; writes a claims table (HO-01/HO-02) and checks code's HO-04 signals for disclosure; the v2 uncertainty principle replaced by the rubric's materiality test (PM review of the v2 tuning check, evals/hhh/runs/hhh-calibration-all-20261129T171841Z_pm_review.md). Not validated: its No is routed to human review."

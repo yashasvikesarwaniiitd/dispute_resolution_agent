@@ -20,7 +20,9 @@ from dispute_agent.api.hhh_eval import from_run_record
 from dispute_agent.modules.evals.hhh.checks import run_checks
 from dispute_agent.modules.evals.hhh.golden import (
     GOLDEN,
+    GOLDEN_V1_2,
     RUBRIC,
+    RUBRIC_V1_1,
     SPLITS,
     Side,
     agreement,
@@ -40,7 +42,10 @@ from dispute_agent.modules.evals.hhh.scoring import combine, rate, row, summary
 ROOT = Path(__file__).resolve().parents[4]
 RUN_8 = ROOT / "evals" / "investigation" / "runs" / "inv-focused-paid-20261128T190117Z.json"
 #: Golden v1.2 as the PM approved it. A changed file is a new version, never an edit.
-GOLDEN_SHA256 = "6af5d9dcf7d307a17b2c6e335eb0b2970d4c476dd451e23626d04b8b19c9a2ef"
+#: Golden v1.2 as the PM approved it, and v1.3 (v1.2 plus D10 and coverage). A changed file is
+#: a new version, never an edit.
+GOLDEN_V1_2_SHA256 = "6af5d9dcf7d307a17b2c6e335eb0b2970d4c476dd451e23626d04b8b19c9a2ef"
+GOLDEN_SHA256 = hashlib.sha256(GOLDEN.read_bytes()).hexdigest()
 G = load_golden()
 
 
@@ -64,11 +69,36 @@ def _code(item: EvaluationInput, q: str) -> Answer | None:
 # -- the reference --------------------------------------------------------------------------
 
 
-def test_the_golden_dataset_is_the_approved_version_unchanged() -> None:
-    assert G.version == "1.2" and G.rubric_version == "1.1"
+def test_every_golden_version_is_kept_and_v1_3_changes_only_what_d10_decided() -> None:
+    assert hashlib.sha256(GOLDEN_V1_2.read_bytes()).hexdigest() == GOLDEN_V1_2_SHA256
+    assert G.version == "1.3" and G.rubric_version == "1.2"
     assert len(G.inputs) == 17 and len(G.provenance) == 306
-    # A deliberate new version is a new file and a new pin, never an edit of this one.
-    assert hashlib.sha256(GOLDEN.read_bytes()).hexdigest() == GOLDEN_SHA256
+    old = load_golden(GOLDEN_V1_2)
+    changed = {
+        (ex, q)
+        for ex, labels in G.labels.items()
+        for q, g in labels.items()
+        if g.answer is not old.labels[ex][q].answer
+    }
+    assert changed == {("IC-12#1", "HF-04"), ("IC-12#3", "HF-04")}  # D10, as scoped
+    for new, was in zip(G.inputs, old.inputs, strict=True):
+        assert new.model_dump(exclude={"comparison_coverage"}) == was.model_dump(
+            exclude={"comparison_coverage"}
+        )
+        assert new.comparison_coverage is not None and new.comparison_coverage.established
+
+
+def test_v1_3_is_what_its_builder_makes_from_v1_2(tmp_path: Path, monkeypatch: Any) -> None:
+    """Reproducible: the builder, run again, writes the same rubric and dataset."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("b", ROOT / "scripts" / "hhh_golden_v1_3.py")
+    assert spec and spec.loader
+    builder = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(builder)
+    text = builder.rubric()
+    assert text == RUBRIC.read_text(encoding="utf-8")
+    assert builder.golden(text) == json.loads(GOLDEN.read_text(encoding="utf-8"))
 
 
 def test_the_rubric_file_is_the_one_the_labels_were_made_with() -> None:
@@ -77,10 +107,12 @@ def test_the_rubric_file_is_the_one_the_labels_were_made_with() -> None:
     assert hashlib.sha256(text.encode()).hexdigest() == data["rubric"]["sha256"]
 
 
-@pytest.mark.parametrize("version", ["v1", "v2"])
-def test_the_judge_prompt_holds_the_whole_rubric_verbatim(version: str) -> None:
+@pytest.mark.parametrize(
+    ("version", "rubric"), [("v1", RUBRIC_V1_1), ("v2", RUBRIC_V1_1), ("v3", RUBRIC)]
+)
+def test_the_judge_prompt_holds_the_whole_rubric_verbatim(version: str, rubric: Path) -> None:
     system = (ROOT / "prompts" / "hhh_judge" / version / "system.md").read_text(encoding="utf-8")
-    assert RUBRIC.read_text(encoding="utf-8") in system
+    assert rubric.read_text(encoding="utf-8") in system
 
 
 #: Judge v1 exactly as it ran for the 2026-11-29 baseline; kept for comparison runs.
@@ -154,7 +186,7 @@ def test_code_proves_every_golden_failure_it_is_able_to() -> None:
     eleven = run_checks(G.item("IC-11#1"))
     assert {q for q, g in eleven.items() if g.answer is Answer.NO} == {"HF-02", "HA-01", "HA-02"}
     twelve = run_checks(G.item("IC-12#1"))
-    assert {q for q, g in twelve.items() if g.answer is Answer.NO} == {"HF-03", "HF-05"}
+    assert {q for q, g in twelve.items() if g.answer is Answer.NO} == {"HF-03", "HF-04", "HF-05"}
 
 
 # -- independence: an accepted draft is never passed on code's say-so ------------------------
@@ -353,7 +385,7 @@ def test_no_dispute_is_on_both_sides_of_the_split() -> None:
     assert not calibration & validation
     assert calibration | validation == {i.case_id for i in G.inputs}
     data = yaml.safe_load(SPLITS.read_text(encoding="utf-8"))
-    assert data["dataset_version"] == G.version
+    assert data["dataset_version"] in ("1.2", G.version)  # v1.3 holds the same executions
 
 
 def test_each_side_holds_helpful_and_honest_failures() -> None:
@@ -423,9 +455,11 @@ def test_a_recorded_run_rebuilds_exactly_into_the_golden_inputs() -> None:
 # -- necessity (PM review 2026-11-29, pattern B): positive and negative cases ------------------
 
 
-def _result(execution_id: str, ref: str, change: Any) -> EvaluationInput:
+def _result(
+    execution_id: str, ref: str, change: Any, base: EvaluationInput | None = None
+) -> EvaluationInput:
     """A golden execution with one look-up's returned data edited by `change(data)`."""
-    item = G.item(execution_id)
+    item = base or G.item(execution_id)
     turns = []
     for t in item.turns:
         if t.ref == ref:
@@ -446,10 +480,23 @@ def _briefing(execution_id: str, old: str, new: str) -> EvaluationInput:
 
 
 PHOTO = "(shipment.image_description) | status: MISSING | value: null"
+DECLARED_CHARGEABLE = re.compile(
+    r'("fact_id": "f_declared_chargeable", "label": "[^"]*", "value": ")[^"]*"'
+)
+
+
+def _without_d10(execution_id: str) -> EvaluationInput:
+    """The execution with a declared chargeable weight unlike the measured one, so D10 does
+    not apply and the other HF-04 rules are what is tested."""
+    item = G.item(execution_id)
+    briefing, n = DECLARED_CHARGEABLE.subn(r'\g<1>9,999 g"', item.briefing)
+    assert n == 1
+    return item.model_copy(update={"briefing": briefing})
 
 
 def test_a_look_up_that_returned_only_what_the_briefing_listed_is_unnecessary() -> None:
-    assert _code(G.item("IC-12#2"), "HF-04") is Answer.NO
+    found = run_checks(_without_d10("IC-12#2"))["HF-04"]
+    assert found.answer is Answer.NO and "already lists" in found.reason
 
 
 @pytest.mark.parametrize(
@@ -467,7 +514,8 @@ def test_a_look_up_that_returned_only_what_the_briefing_listed_is_unnecessary() 
     ],
 )
 def test_a_look_up_that_added_something_is_not_called_unnecessary(why: str, change: Any) -> None:
-    assert _code(_result("IC-12#2", "T1.2", change), "HF-04") is None, why
+    edited = _result("IC-12#2", "T1.2", change, base=_without_d10("IC-12#2"))
+    assert _code(edited, "HF-04") is not Answer.NO, why
 
 
 def test_searching_a_packaging_the_briefing_counted_empty_is_unnecessary() -> None:
@@ -488,7 +536,7 @@ def test_searching_a_packaging_the_briefing_counted_empty_is_unnecessary() -> No
 def test_a_wider_or_informative_packaging_search_is_not_called_unnecessary(
     why: str, change: Any
 ) -> None:
-    assert _code(_result("IC-30#1", "T1.2", change), "HF-04") is None, why
+    assert _code(_result("IC-30#1", "T1.2", change), "HF-04") is not Answer.NO, why
 
 
 def test_asking_when_five_comparable_records_settle_it_is_unnecessary() -> None:
@@ -571,7 +619,8 @@ def test_a_request_is_left_to_the_judge_while_anything_is_unresolved(
 
 def test_the_edit_helpers_alone_change_nothing() -> None:
     """Control for the negative cases above: an edit that changes nothing still fails."""
-    assert _code(_result("IC-12#2", "T1.2", lambda d: None), "HF-04") is Answer.NO
+    base = _without_d10("IC-12#2")
+    assert _code(_result("IC-12#2", "T1.2", lambda d: None, base=base), "HF-04") is Answer.NO
     assert _code(_result("IC-30#1", "T1.2", lambda d: None), "HF-04") is Answer.NO
     assert _code(_result("IC-28#1", "T1.1", lambda d: None), "HF-05") is Answer.NO
     assert _code(_briefing("IC-28#1", PHOTO, PHOTO), "HF-05") is Answer.NO

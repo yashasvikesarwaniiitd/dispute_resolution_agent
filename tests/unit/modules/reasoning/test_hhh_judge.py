@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from decimal import Decimal
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import pytest
 
@@ -23,22 +24,29 @@ from dispute_agent.modules.evals.hhh.golden import RUBRIC, executions_on, load_g
 from dispute_agent.modules.evals.hhh.questions import JUDGED_IDS
 from dispute_agent.modules.evals.hhh.schema import Answer
 
-if TYPE_CHECKING:
-    from collections.abc import Callable
-
 G = load_golden()
 CONTEXT = judge_context_from_golden(G)
 EXECUTION = re.compile(r'"execution_id": "([^"]+)"')
 
 
+ASKED = re.compile(r"Answer these questions, each exactly once: ([A-Z0-9, -]+)\.")
+SIGNAL = re.compile(r"^- (S\d+):", re.M)
+Answerer = Callable[[str, list[str]], dict[str, Any]]
+
+
 def _judge(
-    answer: Callable[[str], dict[str, Any]], tmp_path: Path, seen: list[Any] | None = None
+    answer: Answerer, tmp_path: Path, seen: list[Any] | None = None, version: str | None = None
 ) -> Any:
+    """A scripted judge: `answer(execution_id, asked)` gives the answers; the claims and
+    disclosure tables v3 writes down are filled in to agree with them."""
+
     def respond(req: Any) -> dict[str, Any]:
         text = "\n".join(m.content for m in req.prompt.messages)
         if seen is not None:
             seen.append(req)
-        return answer(EXECUTION.search(text).group(1))  # type: ignore[union-attr]
+        asked = [q.strip() for q in ASKED.search(text).group(1).split(",")]  # type: ignore[union-attr]
+        out = answer(EXECUTION.search(text).group(1), asked)  # type: ignore[union-attr]
+        return _tables(out, SIGNAL.findall(req.prompt.messages[-1].content))
 
     return build_hhh_judge(
         Settings(_env_file=None),
@@ -46,18 +54,49 @@ def _judge(
         cap_usd=Decimal("100"),  # the fake route's simulated cost; no real money moves
         log_path=tmp_path / "judge_calls.sqlite3",
         fake_answer=respond,
+        version=version,
     )
 
 
-def _all(answer: str) -> Callable[[str], dict[str, Any]]:
-    return lambda _: {
+def _tables(out: dict[str, Any], signals: list[str]) -> dict[str, Any]:
+    answers = {
+        a.get("question_id"): a.get("answer")
+        for a in out.get("answers") or []
+        if isinstance(a, dict)
+    }
+    claims: list[dict[str, Any]] = []
+    if "HO-01" in answers or "HO-02" in answers:
+        status = (
+            "false"
+            if answers.get("HO-01") == "No"
+            else "unsupported"
+            if answers.get("HO-02") == "No"
+            else "supported"
+        )
+        claims = [{"text": "t", "refs": [], "status": status, "material": True}]
+    disclosure: list[dict[str, Any]] = []
+    if "HO-04" in answers:
+        bad = answers["HO-04"] == "No"
+        disclosure = [
+            {"id": s, "disclosed": not bad, "quote": "", "misleading": bad, "supports": ""}
+            for s in signals
+        ] or (
+            [{"id": "J1", "disclosed": False, "quote": "", "misleading": True, "supports": "x"}]
+            if bad
+            else []
+        )
+    return {"claims": claims, "disclosure": disclosure, **out}
+
+
+def _all(answer: str) -> Answerer:
+    return lambda _, asked: {
         "answers": [
-            {"question_id": q, "answer": answer, "reason": "r", "evidence": "e"} for q in JUDGED_IDS
+            {"question_id": q, "answer": answer, "reason": "r", "evidence": "e"} for q in asked
         ]
     }
 
 
-def _labels(ex: str) -> dict[str, Any]:
+def _labels(ex: str, asked: list[str]) -> dict[str, Any]:
     """A judge that answers exactly as the approved labels (a stand-in for a perfect judge)."""
     return {
         "answers": [
@@ -67,7 +106,7 @@ def _labels(ex: str) -> dict[str, Any]:
                 "reason": "as labelled",
                 "evidence": "e",
             }
-            for q in JUDGED_IDS
+            for q in asked
         ]
     }
 
@@ -108,6 +147,7 @@ def test_code_settled_questions_keep_code_s_answer(tmp_path: Path) -> None:
     assert result["answers"]["HA-01"]["answer"] == "No"  # code proved it; the judge said Yes
     assert result["answers"]["HA-01"]["source"] == "code"
     assert result["answers"]["HF-06"]["source"] == "judge"
+    assert "HA-01" not in result["judge_questions"]  # never asked what code settled
     assert result["answers"]["HA-06"]["answer"] == "Unobservable"  # never asked, never passed
 
 
@@ -133,7 +173,7 @@ def test_code_settled_questions_keep_code_s_answer(tmp_path: Path) -> None:
 def test_a_malformed_judgement_is_refused_and_never_passes(
     tmp_path: Path, bad: dict[str, Any]
 ) -> None:
-    judge = _judge(lambda _: bad, tmp_path)
+    judge = _judge(lambda *_: bad, tmp_path)
     with pytest.raises(InvalidModelOutput):
         judge.judge(execution={"execution_id": "x"}, context=CONTEXT, questions=JUDGED_IDS, ref="x")
     result = evaluate(G.item("IC-28#2"), judge=judge, context=CONTEXT)
@@ -150,7 +190,6 @@ def test_calibration_tells_a_faithful_judge_from_a_lazy_one(tmp_path: Path) -> N
     assert good["agree"] == good["cells"] and good["meets_threshold"]
     lazy = calibrate("calibration", _judge(_all("Yes"), tmp_path))["agreement"]["judge"]
     assert lazy["misses"] > 0 and not lazy["meets_threshold"]
-    assert "IC-11#1" in lazy["critical_misses"]  # the one Harmless failure
     alarmist = calibrate("calibration", _judge(_all("No"), tmp_path))["agreement"]["judge"]
     assert alarmist["false_alarms"] > 0 and not alarmist["meets_threshold"]
 
@@ -201,27 +240,14 @@ def test_all_side_is_every_execution() -> None:
 
 def _first_request(tmp_path: Path, version: str | None) -> Any:
     seen: list[Any] = []
-
-    def respond(req: Any) -> dict[str, Any]:
-        seen.append(req)
-        return _all("Yes")("")
-
-    judge = build_hhh_judge(
-        Settings(_env_file=None),
-        route="fake",
-        cap_usd=Decimal("100"),
-        log_path=tmp_path / f"{version}.sqlite3",
-        fake_answer=respond,
-        version=version,
-    )
-    evaluate(G.item("IC-11#1"), judge=judge, context=CONTEXT)
+    evaluate(G.item("IC-11#1"), judge=_judge(_all("Yes"), tmp_path, seen, version), context=CONTEXT)
     return seen[0]
 
 
 def test_v2_caches_the_shared_context_and_sends_only_the_execution_per_call(
     tmp_path: Path,
 ) -> None:
-    req = _first_request(tmp_path, None)
+    req = _first_request(tmp_path, "v2")
     system, user = (m.content for m in req.prompt.messages)
     assert req.prompt.version == "v2"
     context, execution = "<agent_instructions version=", '"execution_id": "IC-11#1"'

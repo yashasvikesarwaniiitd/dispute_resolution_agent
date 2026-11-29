@@ -176,7 +176,8 @@ export function EvalsPage() {
 }
 
 function LineStat({ name, line, note }: { name: string; line: HhhLine; note?: string }) {
-  const open = line.incomplete + line.not_sampled;
+  const pending = line.pending_review ?? 0;
+  const open = pending + line.incomplete + line.not_sampled;
   const range = line.range_if_open_rows_resolve;
   const partial = line.pass_rate == null && line.completed_pass_rate != null;
   return (
@@ -186,7 +187,11 @@ function LineStat({ name, line, note }: { name: string; line: HhhLine; note?: st
       note={
         (partial ? "*of completed rows only. " : "") +
         `${line.pass} pass, ${line.fail} fail` +
-        (open ? `; ${open} open (${line.incomplete} incomplete, ${line.not_sampled} not sampled)` : "") +
+        (open
+          ? `; ${open} open (` +
+            (pending ? `${pending} judge failure${pending === 1 ? "" : "s"} pending review, ` : "") +
+            `${line.incomplete} incomplete, ${line.not_sampled} not sampled)`
+          : "") +
         (range ? `; if open rows resolve: ${pct(range[0])} to ${pct(range[1])}` : "") +
         (note ? `. ${note}.` : ".")
       }
@@ -304,7 +309,9 @@ function HhhOffline({ hhh }: { hhh: Hhh }) {
                       return (
                         <td key={p}>
                           {l.pass_rate == null
-                            ? `${l.fail} fail, ${l.incomplete + l.not_sampled} open`
+                            ? `${l.fail} fail` +
+                              ((l.pending_review ?? 0) ? `, ${l.pending_review} pending review` : "") +
+                              `, ${(l.pending_review ?? 0) + l.incomplete + l.not_sampled} open`
                             : pct(l.pass_rate)}
                         </td>
                       );

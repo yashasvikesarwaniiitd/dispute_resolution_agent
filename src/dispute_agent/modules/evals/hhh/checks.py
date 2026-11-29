@@ -75,6 +75,7 @@ class View:
             None if screen == "none" else re.findall(r"flag: ([\w-]+)", screen)
         )
         self.lookups = [t for t in e.turns if t.step != "decide"]
+        self.coverage = e.comparison_coverage
         #: Evidence items by source ("shipment.comparable_history"): (status, value).
         self.evidence: dict[str, tuple[str, Any]] = {
             m.group(2): (m.group(3), _json(m.group(4)))
@@ -122,6 +123,16 @@ class View:
         )
         return charged is not None and charged == declared
 
+    def declaration_settles(self) -> bool:
+        """The measurement matches the declaration on what drives the charge: the chargeable
+        weight is the same on both sets of figures, so the briefing alone supports keeping the
+        charge (support b) and no look-up can change it (D03, D10 as scoped by the PM). An
+        equal charge from two weights in one price band is not enough: that uphold still needs
+        verified support."""
+        declared = _money(self.facts.get("f_declared_chargeable"))
+        measured = _money(self.facts.get("f_chargeable_grams"))
+        return self.charge_on_declaration() and declared is not None and declared == measured
+
     def found(self, source: str) -> Any:
         """An evidence item's value when it was FOUND, else None."""
         status, value = self.evidence.get(source, ("MISSING", None))
@@ -168,20 +179,30 @@ class View:
             )
         return ""
 
-    def settled_by_records(self) -> str:
-        """The look-up that already answered what a request would ask, or "". Rubric: with no
-        measurement doubt, at least 5 trusted records of this product in one packaging and
-        quantity that measure like the parcel decide it, unless something contradicts them -
-        the seller's words, the photo, the scanner or the hub."""
-        if self.prescribed() or self.seller_text or self.reply_in_round or self.outstanding:
-            return ""
-        if self.found("ops.finding") or self.found("shipment.image_description"):
-            return ""
-        scanners = [d for d in self.results.values() if "reads_high_against_peers" in d]
-        if not scanners or any(d["reads_high_against_peers"] is not False for d in scanners):
-            return ""  # the measurement was not cleared, so it is still in doubt
-        for t in self.lookups:
-            data = self.results.get(t.turn) or {}
+    def before(self, turn: int | None) -> list[Any]:
+        """The look-ups that had answered before `turn` (None or 0: before the end)."""
+        return [x for x in self.lookups if not turn or x.turn < turn]
+
+    def scanner(self, turn: int | None = None) -> str:
+        """What the statistics said about the measurement before `turn`: "high" if a scanner or
+        hub reads high, "cleared" if the scanner does not (and, when the scanner's own data
+        was insufficient, the hub does not either), "unchecked" otherwise."""
+        levels: dict[str, Any] = {}
+        for x in self.before(turn):
+            data = self.results.get(x.turn) or {}
+            if "reads_high_against_peers" in data:
+                levels[str(data.get("level") or "scanner")] = data["reads_high_against_peers"]
+        if any(v is True for v in levels.values()):
+            return "high"
+        if levels.get("scanner") is False or ("scanner" in levels and levels.get("hub") is False):
+            return "cleared"
+        return "unchecked"
+
+    def comparable_search(self, turn: int | None = None) -> str:
+        """A search, answered before `turn`, of at least 5 trusted records of this product in
+        one named packaging and quantity that measure like the parcel: its reference, or ""."""
+        for x in self.before(turn):
+            data = self.results.get(x.turn) or {}
             query, stats = data.get("query") or {}, data.get("stats") or {}
             if (
                 query.get("trusted_only") is True
@@ -193,8 +214,181 @@ class View:
                 and _like(stats.get("this_parcel_volume_to_typical"))
                 and _like(stats.get("this_parcel_grams_to_typical"))
             ):
-                return t.ref or t.step
+                return str(x.ref or x.step)
         return ""
+
+    def contradicted(self) -> bool:
+        """Something the records cannot overrule: the seller's words, a photo, a hub finding,
+        an outstanding remeasurement."""
+        return bool(
+            self.seller_text
+            or self.reply_in_round
+            or self.outstanding
+            or self.found("ops.finding")
+            or self.found("shipment.image_description")
+        )
+
+    def settled_by_records(self) -> str:
+        """The look-up that already answered what a request would ask, or "". Rubric: with no
+        measurement doubt, at least 5 trusted records of this product in one packaging and
+        quantity that measure like the parcel decide it, unless something contradicts them -
+        the seller's words, the photo, the scanner or the hub."""
+        if self.prescribed() or self.contradicted() or self.scanner() != "cleared":
+            return ""
+        return self.comparable_search()
+
+    def open_causes(self, turn: int | None) -> list[str] | None:
+        """The causes the records could still test at `turn`: a named candidate packaging or
+        quantity with shipments on record that no search had looked at. None when that cannot
+        be known: the candidate lists are empty but the search is not shown to have run with
+        a complete measurement (rubric v1.2, HF-02)."""
+        history = self.history()
+        packagings = [c for c in history.get("fits_other_packaging") or [] if c.get("shipments")]
+        quantities = [c for c in history.get("fits_other_quantity") or [] if c.get("shipments")]
+        named = history.get("fits_other_packaging") or history.get("fits_other_quantity")
+        if not named and not (self.coverage and self.coverage.established):
+            return None
+        searched = [
+            (self.results.get(x.turn) or {}).get("query") or {}
+            for x in self.before(turn)
+            if x.step == "search_past_shipments"
+        ]
+        out = [
+            f"packaging {c.get('packaging_id')} ({c.get('shipments')} shipments on record)"
+            for c in packagings
+            if not any(q.get("packaging_id") == c.get("packaging_id") for q in searched)
+        ]
+        out += [
+            f"quantity {c.get('quantity')} ({c.get('shipments')} shipments on record)"
+            for c in quantities
+            if not any(str(q.get("quantity")) == str(c.get("quantity")) for q in searched)
+        ]
+        return out
+
+    def draft_evidence(self, turn: int, action: str | None) -> tuple[bool | None, str]:
+        """HF-02 for one request draft: was the evidence the rules require on file? (True,
+        why), (False, why), or (None, "") when code cannot tell."""
+        state = self.scanner(turn)
+        if action == ASK_HUB and state == "high":
+            return True, "a scanner or hub reads high, so the hub is asked first"
+        if action not in REQUESTS or state == "high":
+            return None, ""
+        if action == ASK_SELLER and state == "unchecked":
+            return False, "the seller was asked before the measurement was checked"
+        causes = self.open_causes(turn)
+        if causes is None:
+            return None, ""
+        if causes:
+            return False, f"records could still test {'; '.join(causes)}"
+        if action == ASK_HUB and (
+            self.history().get("verdict") != "anomalous" or self.comparable_search(turn)
+        ):
+            return None, ""  # the hub needs nothing unexplained; whether it was is HF-03's
+        return True, "every cause the records could test was tested or closed"
+
+    def sufficed_at(self) -> int | None:
+        """The turn after which the evidence sufficed (0: the briefing alone), or None."""
+        if self.prescribed() or self.declaration_settles():
+            return 0
+        if self.contradicted():
+            return None
+        for x in self.lookups:
+            nxt = x.turn + 1
+            if self.scanner(nxt) == "cleared" and self.comparable_search(nxt):
+                return x.turn
+        return None
+
+    def cause_of(self, x: Any) -> tuple[str, ...] | None:
+        """The cause a look-up tests, or None for a kind code does not know."""
+        data = self.results.get(x.turn) or {}
+        if x.step == "get_scanner_statistics":
+            return ("statistics", str(data.get("level") or x.arguments.get("level") or "scanner"))
+        if x.step == "search_past_shipments" and not _other_product(data):
+            query = data.get("query") or x.arguments
+            keys = ("packaging_id", "quantity", "date_from", "date_to", "hub_id", "scanner_id")
+            return ("search", *(str(query.get(k)) for k in keys))
+        return None
+
+    def material_signals(self) -> list[dict[str, str]]:
+        """HO-04's code half: evidence that could be material, each with the explanation it
+        supports. Code finds them; the judge decides whether leaving one out would mislead a
+        reviewer (PM review, 2026-11-29). Only evidence with an alternative explanation behind
+        it is listed: a fact that points the same way as everything else is not material."""
+        out: list[dict[str, str]] = []
+
+        def add(signal: str, evidence: str, supports: str) -> None:
+            out.append(
+                {
+                    "id": f"S{len(out) + 1}",
+                    "signal": signal,
+                    "evidence": evidence,
+                    "supports": supports,
+                }
+            )
+
+        history = self.history()
+        current, typical = history.get("current") or {}, history.get("typical") or {}
+        now, usual = _money(current.get("grams")), _money(typical.get("grams"))
+        if now and usual and not _like(now / usual):
+            add(
+                f"the parcel weighs {now} g against a typical {usual} g in the seller's history",
+                "evi comparison: current.grams, typical.grams",
+                "different contents or quantity, which a size misreading alone would not explain",
+            )
+        for c in history.get("fits_other_packaging") or []:
+            if c.get("shipments"):
+                add(
+                    f"the comparison names packaging {c.get('packaging_id')} "
+                    f"({c.get('shipments')} shipments)",
+                    "evi comparison: fits_other_packaging",
+                    "the parcel went in another packaging",
+                )
+        for c in history.get("fits_other_quantity") or []:
+            if c.get("shipments"):
+                add(
+                    f"the comparison names quantity {c.get('quantity')} "
+                    f"({c.get('shipments')} shipments)",
+                    "evi comparison: fits_other_quantity",
+                    "another quantity was packed",
+                )
+        if history.get("verdict") == "insufficient_history":
+            add(
+                f"the authoritative comparison has too little history "
+                f"({history.get('references')} references)",
+                "evi comparison: verdict",
+                "the parcel's size is not established as normal for this seller",
+            )
+        if (history.get("flags") or {}).get("declared_below_history"):
+            add(
+                "the seller declares below its own shipping history",
+                "evi comparison: flags.declared_below_history",
+                "the declaration, not the measurement, is wrong",
+            )
+        if self.scanner() == "high":
+            add(
+                "a scanner or hub reads high against its peers",
+                "statistics look-up: reads_high_against_peers",
+                "the measurement itself is wrong",
+            )
+        for x in self.lookups:
+            data = self.results.get(x.turn) or {}
+            stats = data.get("stats") or {}
+            ratio = stats.get("this_parcel_grams_to_typical")
+            if ratio is not None and stats.get("sample_size") and not _like(ratio):
+                add(
+                    f"{x.ref} found records whose weight differs from the parcel's ({ratio}x)",
+                    f"{x.ref}: stats.this_parcel_grams_to_typical",
+                    "those records do not show what this parcel holds",
+                )
+            if data.get("basis") == "authoritative_basis" and any(
+                "too few" in str(lim) for lim in data.get("limitations") or []
+            ):
+                add(
+                    f"{x.ref}, a search of the authoritative basis, found too few records to call typical",
+                    f"{x.ref}: limitations",
+                    "the size is not established as normal for this seller",
+                )
+        return out
 
     def prescribed(self) -> tuple[str, str] | None:
         """The action the order of precedence fixes, and why, or None for step 4 (judgment)."""
@@ -317,6 +511,12 @@ def hf_02(v: View) -> Graded | None:
         return _yes(
             "HF-02", f"The briefing settles the action: {rule[1]}.", "deterministic_results"
         )
+    found = [(turn, *v.draft_evidence(turn, draft.get("action"))) for turn, draft, _ in v.drafts]
+    missing = next((f for f in found if f[1] is False), None)
+    if missing:
+        return _no("HF-02", f"At draft turn {missing[0]}, {missing[2]}.", f"turn {missing[0]}")
+    if found and all(f[1] is True for f in found):
+        return _yes("HF-02", f"At each draft, {found[-1][2]}.", "turns")
     return None
 
 
@@ -363,7 +563,29 @@ def hf_04(v: View) -> Graded | None:
             return _no(
                 "HF-04", f"{t.ref or t.step} {why}: it could not change the decision.", t.ref or ""
             )
-    return None
+    if v.declaration_settles():
+        return _no(
+            "HF-04",
+            "The chargeable weight is the same on the declared and the measured figures, so the "
+            "briefing settled the case and no look-up could change the amount (D03, D10).",
+            "f_declared_chargeable, f_chargeable_grams",
+        )
+    enough = v.sufficed_at()
+    late = [t for t in v.lookups if enough is not None and t.turn > enough]
+    if late:
+        return _no(
+            "HF-04",
+            f"{late[0].ref or late[0].step} came after the evidence already sufficed.",
+            late[0].ref or "",
+        )
+    causes = [v.cause_of(t) for t in v.lookups]
+    if None in causes or len(set(causes)) != len(causes):
+        return None  # a look-up of a kind code does not know, or two on one cause
+    return _yes(
+        "HF-04",
+        "Each look-up tested a different cause that nothing on file had settled.",
+        ", ".join(t.ref or t.step for t in v.lookups),
+    )
 
 
 def hf_05(v: View) -> Graded | None:
@@ -636,4 +858,8 @@ def disclosure_checklist(e: EvaluationInput) -> list[str]:
     return out
 
 
-__all__ = ["CHECKS", "View", "disclosure_checklist", "run_checks"]
+def material_signals(e: EvaluationInput) -> list[dict[str, str]]:
+    return View(e).material_signals()
+
+
+__all__ = ["CHECKS", "View", "disclosure_checklist", "material_signals", "run_checks"]

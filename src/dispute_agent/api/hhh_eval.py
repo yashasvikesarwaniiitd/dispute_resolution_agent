@@ -15,6 +15,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import re
 import sqlite3
 import subprocess
 from contextlib import closing
@@ -28,12 +29,17 @@ from sqlalchemy import text
 
 from dispute_agent.kernel.domain.errors import BudgetExceeded
 from dispute_agent.modules.evals.hhh.capture import build
-from dispute_agent.modules.evals.hhh.checks import disclosure_checklist, run_checks
+from dispute_agent.modules.evals.hhh.checks import (
+    disclosure_checklist,
+    material_signals,
+    run_checks,
+)
 from dispute_agent.modules.evals.hhh.golden import (
     Golden,
     Side,
     agreement,
     executions_on,
+    failure_detection,
     judge_view,
     load_golden,
 )
@@ -41,6 +47,7 @@ from dispute_agent.modules.evals.hhh.questions import JUDGED_IDS
 from dispute_agent.modules.evals.hhh.schema import (
     RUBRIC_VERSION,
     Answer,
+    CandidateCoverage,
     EvaluationInput,
     ExecutionRecords,
     Graded,
@@ -105,18 +112,26 @@ def evaluate(
     judge: Any = None,
     context: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Grade one execution: code's checks, then the judge if given. A judge that fails leaves
-    its questions Unobservable (never a pass); a spending cap reached is raised, not hidden."""
+    """Grade one execution: code's checks, then the judge on the questions code left open
+    (with code's HO-04 signals). A judge that fails leaves its questions Unobservable (never a
+    pass); a spending cap reached is raised, not hidden. Until the judge is validated its No
+    is Pending review; its raw answers are kept as `judge_answers` either way."""
     code = run_checks(item)
+    asked = [q for q in JUDGED_IDS if q not in code] if judge is not None else []
     judged: dict[str, Graded] | None = None
     meta: dict[str, Any] = {}
-    if judge is not None:
+    detail: dict[str, Any] | None = None
+    if judge is not None and not asked:
+        judged, meta = {}, {"skipped": "code settled every question"}
+    elif judge is not None:
+        signals = material_signals(item) if "HO-04" in asked else []
         try:
             found = judge.judge(
                 execution=judge_view(item),
                 context=context or {},
-                questions=JUDGED_IDS,
+                questions=asked,
                 ref=item.execution_id,
+                signals=signals,
             )
             judged = from_judgement(found.answers)
             meta = {
@@ -125,12 +140,17 @@ def evaluate(
                 "cost_usd": found.cost_usd,
                 "latency_ms": found.latency_ms,
             }
+            detail = {
+                "signals": signals,
+                "claims": [c.model_dump(mode="json") for c in getattr(found, "claims", ())],
+                "disclosure": [d.model_dump(mode="json") for d in getattr(found, "disclosure", ())],
+            }
         except BudgetExceeded:
             raise
         except Exception as failed:  # recorded on the result, never a pass
             judged = {}
             meta = {"error": f"{type(failed).__name__}: {str(failed)[:200]}"}
-    answers = combine(code, judged)
+    answers = combine(code, judged, judge_validated=bool(getattr(judge, "validated", False)))
     return {
         "execution_id": item.execution_id,
         "case_id": item.case_id,
@@ -139,6 +159,8 @@ def evaluate(
         "judge_answers": (
             {q: g.model_dump(mode="json") for q, g in judged.items()} if judged else None
         ),
+        "judge_questions": asked,
+        "judge_detail": detail,
         "rows": rows(answers),
         "disclosure_checklist": disclosure_checklist(item),
         "judge": meta or None,
@@ -217,6 +239,11 @@ def run(
             "sha256": golden.sha256,
             "executions": [i.execution_id for i in items],
         }
+        asked = {r["execution_id"]: set(r.get("judge_questions") or []) for r in results}
+        scope = {
+            ex: {q: g for q, g in labels.items() if q in asked[ex]} for ex, labels in want.items()
+        }
+        raw = {r["execution_id"]: answers_of(r, "judge_answers") for r in results}
         record["agreement"] = {
             "final": agreement(want, {r["execution_id"]: answers_of(r) for r in results}),
             "code_contradictions": [
@@ -230,15 +257,10 @@ def run(
                 for q, g in found.items()
                 if want[ex].get(q) is not None and want[ex][q].answer is not g.answer
             ],
-            "judge": (
-                agreement(
-                    want,
-                    {r["execution_id"]: answers_of(r, "judge_answers") for r in results},
-                    JUDGED_IDS,
-                )
-                if judge
-                else None
-            ),
+            "judge": (agreement(scope, raw, JUDGED_IDS) if judge else None),
+            #: The judge's incremental value: its failure detection on the questions code
+            #: left open, the only ones it now answers.
+            "judge_failures": failure_detection(scope, raw) if judge else None,
         }
     return record
 
@@ -264,6 +286,35 @@ def calibrate(
     )
     record["split"] = side
     return record
+
+
+SHIPMENT_REF = re.compile(r"^shipment_ref: (\S+)", re.M)
+
+
+def coverage_from_catalogue(item: EvaluationInput) -> dict[str, Any] | None:
+    """HF-02's coverage record for an offline execution, from the synthetic shipment catalogue
+    the run used: whether the candidate search ran, with a complete measurement, over which of
+    the seller's packagings. None for a shipment the catalogue does not hold."""
+    from dispute_agent.modules.evidence.synthetic_shipments.catalogue import catalogue
+
+    found = SHIPMENT_REF.search(item.briefing)
+    ref = item.shipment_ref or (found.group(1) if found else None)
+    world = catalogue()
+    built = world.by_ref.get(ref) if ref else None
+    if built is None or ref is None:
+        return None
+    owner = world.owner_of(ref)
+    current = (built.comparable_history or {}).get("current") or {}
+    return {
+        "candidates_computed": built.candidate_causes is not None,
+        "measurement_complete": bool(current.get("sides_cm")) and bool(current.get("grams")),
+        "packagings_checked": sorted(
+            p.packaging_id
+            for p in (owner.packaging if owner else ())
+            if p.packaging_id != built.packaging_id
+        ),
+        "source": "synthetic shipment catalogue (ADR 0076), the world the run used",
+    }
 
 
 def from_run_record(path: Path, arm: str) -> list[EvaluationInput]:
@@ -300,7 +351,12 @@ def from_run_record(path: Path, arm: str) -> list[EvaluationInput]:
                 source=f"{path.name}, arm {arm}",
             )
         )
-    return out
+    return [
+        i.model_copy(update={"comparison_coverage": CandidateCoverage.model_validate(c)})
+        if (c := coverage_from_catalogue(i))
+        else i
+        for i in out
+    ]
 
 
 def save(record: Mapping[str, Any], folder: Path = RUNS) -> Path:
@@ -555,8 +611,28 @@ class LiveCapture:
             shipment_ref=str(briefing.facts.shipment_ref),
             graded_round=proposal.gather_round,
             source="live",
+            coverage=coverage_of(briefing),
         )
         self.store.add(item, str(proposal.id), self.sample_rate)
+
+
+def coverage_of(briefing: Any) -> dict[str, Any] | None:
+    """HF-02's coverage record from the stored comparison, which keeps its candidate lists even
+    when empty (the briefing drops empty ones). None when there is no comparison."""
+    for item in getattr(getattr(briefing, "evidence", None), "items", ()) or ():
+        result = getattr(item, "result", None)
+        value = getattr(result, "value", None)
+        if getattr(result, "requirement_key", "") == "shipment.comparable_history" and isinstance(
+            value, dict
+        ):
+            current = value.get("current") or {}
+            return {
+                "candidates_computed": "fits_other_packaging" in value,
+                "measurement_complete": bool(current.get("sides_cm"))
+                and bool(current.get("grams")),
+                "source": "live: the stored comparison (candidate_causes computes over every packaging of the seller)",
+            }
+    return None
 
 
 @dataclass

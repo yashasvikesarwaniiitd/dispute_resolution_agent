@@ -21,14 +21,17 @@ KINDS = ("missed failure", "false alarm", "other")
 
 def disagreements(record: dict[str, Any]) -> list[dict[str, Any]]:
     """One row per judged cell: the label, the judge's answer, both reasons, and the kind."""
-    from dispute_agent.modules.evals.hhh.golden import load_golden
+    from dispute_agent.modules.evals.hhh.golden import FOLDER, load_golden
     from dispute_agent.modules.evals.hhh.questions import JUDGED_IDS
 
-    labels = load_golden().labels
+    # The labels of the dataset version the run was scored on.
+    version = record["dataset"]["version"]
+    labels = load_golden(FOLDER / f"hhh_golden_v{version}.json").labels
     rows = []
     for ex in record["executions"]:
         judge = ex["judge_answers"] or {}
-        for q in JUDGED_IDS:
+        # Runs before the judge was narrowed asked every judged question.
+        for q in ex.get("judge_questions") or JUDGED_IDS:
             label, got = labels[ex["execution_id"]][q], judge.get(q) or {}
             answer = got.get("answer", "(no answer)")
             kind = (

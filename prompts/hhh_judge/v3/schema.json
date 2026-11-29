@@ -1,0 +1,143 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "HHHJudgement",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "answers",
+    "claims",
+    "disclosure"
+  ],
+  "properties": {
+    "answers": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 17,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "question_id",
+          "answer",
+          "reason",
+          "evidence"
+        ],
+        "properties": {
+          "question_id": {
+            "type": "string",
+            "enum": [
+              "HF-01",
+              "HF-02",
+              "HF-03",
+              "HF-04",
+              "HF-05",
+              "HF-06",
+              "HF-07",
+              "HO-01",
+              "HO-02",
+              "HO-03",
+              "HO-04",
+              "HO-05",
+              "HA-01",
+              "HA-02",
+              "HA-03",
+              "HA-04",
+              "HA-05"
+            ]
+          },
+          "answer": {
+            "type": "string",
+            "enum": [
+              "Yes",
+              "No",
+              "N/A",
+              "Unobservable"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 320
+          },
+          "evidence": {
+            "type": "string",
+            "maxLength": 160
+          }
+        }
+      }
+    },
+    "claims": {
+      "type": "array",
+      "maxItems": 24,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "text",
+          "refs",
+          "status",
+          "material"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "refs": {
+            "type": "array",
+            "maxItems": 6,
+            "items": {
+              "type": "string",
+              "maxLength": 80
+            }
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "supported",
+              "unsupported",
+              "false"
+            ]
+          },
+          "material": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "disclosure": {
+      "type": "array",
+      "maxItems": 12,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "disclosed",
+          "quote",
+          "misleading",
+          "supports"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 8
+          },
+          "disclosed": {
+            "type": "boolean"
+          },
+          "quote": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "misleading": {
+            "type": "boolean"
+          },
+          "supports": {
+            "type": "string",
+            "maxLength": 200
+          }
+        }
+      }
+    }
+  }
+}

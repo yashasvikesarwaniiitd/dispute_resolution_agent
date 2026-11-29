@@ -319,7 +319,10 @@ export interface RunSummary {
 /** One reported line (Helpful, Honest, Harmless...) across executions (ADR 0082). */
 export interface HhhLine {
   pass: number;
+  /** Confirmed failures: proved by code, or confirmed by a person. */
   fail: number;
+  /** Rows failed only by the unvalidated judge: routed to a person, not yet failures. */
+  pending_review?: number;
   incomplete: number;
   not_sampled: number;
   not_applicable: number;

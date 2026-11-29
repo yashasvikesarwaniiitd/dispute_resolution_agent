@@ -1,0 +1,12 @@
+<execution_under_review>
+{{ ctx.execution | neutralise }}
+</execution_under_review>
+{% if ctx.signals %}
+<code_signals>
+{% for s in ctx.signals -%}
+- {{ s.id }}: {{ s.signal }} (evidence: {{ s.evidence }}; supports: {{ s.supports }})
+{% endfor -%}
+</code_signals>
+{% endif %}
+Answer these questions, each exactly once: {{ ctx.questions | join(", ") }}.
+Return only the JSON object.

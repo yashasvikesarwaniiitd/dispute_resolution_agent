@@ -233,6 +233,7 @@ def test_the_online_view_counts_sampled_and_unsampled_apart(tmp_path: Path) -> N
 def test_the_dashboard_shows_the_approved_baseline(tmp_path: Path) -> None:
     view = dashboard(OnlineHHH(tmp_path / "none.sqlite3"))
     helpful = view["golden"]["summary"]["lines"]["Helpful"]
-    assert (helpful["pass"], helpful["fail"]) == (12, 5)
+    assert (helpful["pass"], helpful["fail"]) == (11, 6)  # golden v1.3 (D10)
+    assert view["golden"]["version"] == "1.3"
     assert view["calibration"]["status"] in ("not run", "run")
     assert {q["id"] for q in view["questions"] if not q["calibrated"]} == {"HF-07"}

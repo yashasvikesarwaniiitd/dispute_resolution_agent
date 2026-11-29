@@ -40,8 +40,11 @@ MODEL = "claude-haiku-5-5"
 CHARS_PER_TOKEN = 2.2
 #: For the worst case: fewer characters per token than ever measured, so more tokens.
 CHARS_PER_TOKEN_WORST = 2.0
-#: Expected answer length (measured 3,503 on the first paid run, rounded up).
+#: Expected answer length when all 17 questions are asked (measured 3,503 on the first paid
+#: run, rounded up). A narrowed judge (v3) is priced per question asked, plus its tables.
 EXPECTED_OUTPUT_TOKENS = 4000
+#: Assumptions for v3's output: per question asked, the claims table, each disclosure item.
+TOKENS_PER_ANSWER, TOKENS_FOR_CLAIMS, TOKENS_PER_SIGNAL = 235, 600, 80
 #: The provider's 5-minute prompt cache, as multiples of the input price (anthropic_direct).
 CACHE_WRITE, CACHE_READ, CACHE_MIN_CHARS = Decimal("1.25"), Decimal("0.1"), 2400
 
@@ -58,6 +61,8 @@ def main() -> int:
     rec.add_argument("--arm", required=True)
     est = sub.add_parser("estimate")
     est.add_argument("--prompt-version", default=VERSION)
+    scope = sub.add_parser("rescope")
+    scope.add_argument("paths", type=Path, nargs="+")
     cal = sub.add_parser("calibrate")
     cal.add_argument("--side", choices=("calibration", "validation", "all"), required=True)
     cal.add_argument("--cap", type=Decimal, help="USD the whole run may spend, retries included")
@@ -79,6 +84,9 @@ def main() -> int:
         return _report(record, save(record))
     if args.command == "estimate":
         print(json.dumps(estimate(args.prompt_version), indent=1))
+        return 0
+    if args.command == "rescope":
+        print(json.dumps([rescope(p) for p in args.paths], indent=1))
         return 0
     refused = _refusal(args)
     if refused:
@@ -181,6 +189,44 @@ def provider_summary(cap: Any) -> dict[str, Any]:
     }
 
 
+def rescope(path: Path) -> dict[str, Any]:
+    """A stored judge run, re-measured on the judge's current scope: only the questions the
+    current code leaves open, against the current golden labels. Free: no call."""
+    from dispute_agent.api.hhh_eval import answers_of
+    from dispute_agent.modules.evals.hhh.checks import run_checks
+    from dispute_agent.modules.evals.hhh.golden import agreement, failure_detection, load_golden
+    from dispute_agent.modules.evals.hhh.questions import JUDGED_IDS
+
+    golden = load_golden()
+    record = json.loads(path.read_text(encoding="utf-8"))
+    scope = {
+        i.execution_id: {
+            q: golden.labels[i.execution_id][q] for q in JUDGED_IDS if q not in run_checks(i)
+        }
+        for i in golden.inputs
+    }
+    raw = {r["execution_id"]: answers_of(r, "judge_answers") for r in record["executions"]}
+    agreed = agreement(scope, raw, JUDGED_IDS)
+    return {
+        "run": path.name,
+        "judge": (record.get("judge") or {}).get("prompt"),
+        "golden": golden.version,
+        "open_cells": sum(len(v) for v in scope.values()),
+        "agreement_yes_no": f"{agreed['agree']}/{agreed['cells']}",
+        "failures": failure_detection(scope, raw),
+        "by_question": {
+            p["question_id"]: {
+                "n": p["n"],
+                "agree": p["agree"],
+                "misses": p["misses"],
+                "false_alarms": p["false_alarms"],
+            }
+            for p in agreed["questions"]
+            if p["n"]
+        },
+    }
+
+
 def _refusal(args: argparse.Namespace) -> str:
     if not args.yes_paid:
         return "Refused: calibration makes paid model calls. Pass --yes-paid with the owner's approval."
@@ -199,16 +245,20 @@ def estimate(version: str) -> dict[str, Any]:
     read it, while calls stay within the cache's 5 minutes."""
     from dispute_agent.api.hhh_eval import judge_context_from_golden
     from dispute_agent.app import PROMPTS_DIR
+    from dispute_agent.modules.evals.hhh.checks import material_signals, run_checks
     from dispute_agent.modules.evals.hhh.golden import judge_view, load_golden
     from dispute_agent.modules.evals.hhh.questions import JUDGED_IDS
-    from dispute_agent.modules.reasoning.llm.hhh_judge import PROMPT, HHHJudge
+    from dispute_agent.modules.reasoning.llm.hhh_judge import PROMPT, STRUCTURED, HHHJudge
     from dispute_agent.modules.reasoning.prompt_registry import FilePromptRegistry
 
     golden = load_golden()
     registry = FilePromptRegistry(PROMPTS_DIR, allow_inactive=True)
     context = judge_context_from_golden(golden)
-    sizes = []
+    sizes, outputs, asked_counts = [], [], []
     for item in golden.inputs:
+        code = run_checks(item)
+        asked = [q for q in JUDGED_IDS if q not in code]
+        signals = material_signals(item) if "HO-04" in asked else []
         rendered = registry.load(
             PROMPT,
             version,
@@ -216,28 +266,38 @@ def estimate(version: str) -> dict[str, Any]:
                 "ctx": {
                     **context,
                     "execution": json.dumps(judge_view(item), ensure_ascii=False, indent=1),
-                    "questions": list(JUDGED_IDS),
+                    "questions": asked,
+                    "signals": signals,
                 }
             },
             {},
         )
         system, user = (m.content for m in rendered.messages)
         sizes.append((len(system), len(user)))
+        asked_counts.append(len(asked))
+        outputs.append(
+            TOKENS_PER_ANSWER * len(asked)
+            + TOKENS_FOR_CLAIMS * bool({"HO-01", "HO-02"} & set(asked))
+            + TOKENS_PER_SIGNAL * len(signals)
+            if version in STRUCTURED
+            else EXPECTED_OUTPUT_TOKENS
+        )
     prices = yaml.safe_load((ROOT / "config" / "pricing.yaml").read_text(encoding="utf-8"))
     price = _price(prices, MODEL)
     max_out = next(f.default for f in fields(HHHJudge) if f.name == "max_output_tokens")
-    out = Decimal(EXPECTED_OUTPUT_TOKENS) * price["out"]
 
-    def cost(system: int, user: int, factor: Decimal) -> Decimal:
+    def cost(system: int, user: int, factor: Decimal, out_tokens: int) -> Decimal:
         cached = system >= CACHE_MIN_CHARS
         sys_tokens = Decimal(system) / Decimal(str(CHARS_PER_TOKEN))
         user_tokens = Decimal(user) / Decimal(str(CHARS_PER_TOKEN))
         return (
-            sys_tokens * price["in"] * (factor if cached else 1) + user_tokens * price["in"] + out
+            sys_tokens * price["in"] * (factor if cached else 1)
+            + user_tokens * price["in"]
+            + Decimal(out_tokens) * price["out"]
         ) / Decimal(1_000_000)
 
-    first = cost(*sizes[0], CACHE_WRITE)
-    rest = [cost(s, u, CACHE_READ) for s, u in sizes[1:]]
+    first = cost(*sizes[0], CACHE_WRITE, outputs[0])
+    rest = [cost(s, u, CACHE_READ, o) for (s, u), o in zip(sizes[1:], outputs[1:], strict=True)]
     biggest = max(s + u for s, u in sizes)
     worst = (
         Decimal(biggest) / Decimal(str(CHARS_PER_TOKEN_WORST)) * price["in"] * CACHE_WRITE
@@ -246,13 +306,15 @@ def estimate(version: str) -> dict[str, Any]:
     tokens = [(s + u) / CHARS_PER_TOKEN for s, u in sizes]
     return {
         "note": f"Estimate only: tokens are characters / {CHARS_PER_TOKEN} (measured) and the "
-        f"output is {EXPECTED_OUTPUT_TOKENS} tokens (measured 3,503); calls are assumed to stay "
-        "within the 5-minute prompt cache.",
+        "output is estimated per question asked (v3) or as 4,000 tokens for all 17 (measured "
+        "3,503); calls are assumed to stay within the 5-minute prompt cache.",
         "prompt": f"{PROMPT}/{version}",
         "model": MODEL,
         "prices_per_mtok_usd": {k: str(v) for k, v in price.items()},
         "executions": len(sizes),
         "input_tokens_mean": round(sum(tokens) / len(tokens)),
+        "questions_asked_mean": round(sum(asked_counts) / len(asked_counts), 1),
+        "output_tokens_mean": round(sum(outputs) / len(outputs)),
         "cached_share_of_input": round(sum(s for s, _ in sizes) / sum(s + u for s, u in sizes), 3),
         "usd_first_call": str(round(first, 5)),
         "usd_later_call_mean": str(round(sum(rest) / len(rest), 5)),
