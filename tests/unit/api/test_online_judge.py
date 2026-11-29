@@ -52,6 +52,13 @@ class _Judge:
         return Judgement(unsupported_claims=(), suspicion_as_fact=False, action_reasonable=True)
 
 
+@pytest.fixture(autouse=True)
+def _paid_evaluations_on_for_these_tests(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests drive the online judge with a scripted model (free). In the product, paid
+    evaluations are off (`paid_evals.ENABLED`); tests/unit/api/test_paid_evals.py holds that."""
+    monkeypatch.setattr("dispute_agent.api.paid_evals.ENABLED", True)
+
+
 @pytest.fixture
 def store(tmp_path: Path) -> OnlineEvals:
     return OnlineEvals(tmp_path / "online_evals.sqlite3")

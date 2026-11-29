@@ -233,6 +233,10 @@ def rescope(path: Path) -> dict[str, Any]:
 
 
 def _refusal(args: argparse.Namespace) -> str:
+    from dispute_agent.api.paid_evals import refusal
+
+    if refusal():
+        return refusal()
     if not args.yes_paid:
         return "Refused: calibration makes paid model calls. Pass --yes-paid with the owner's approval."
     if args.cap is None or args.cap <= 0:

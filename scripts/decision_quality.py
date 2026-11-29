@@ -108,6 +108,10 @@ def _calibrate(args: argparse.Namespace) -> int:
 
 def _refusal(args: argparse.Namespace) -> str:
     """Why a paid run may not start, or "" when it may."""
+    from dispute_agent.api.paid_evals import refusal
+
+    if refusal():
+        return refusal()
     if not args.yes_paid:
         return "Refused: this makes paid model calls; add --yes-paid to confirm."
     if args.cap is None or not Decimal(0) < args.cap <= MAX_CAP:

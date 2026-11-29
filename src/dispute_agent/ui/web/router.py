@@ -79,6 +79,19 @@ if TYPE_CHECKING:
     from dispute_agent.kernel.domain.models import Actor
 
 
+class HhhReview(BaseModel):
+    """A person's verdict on a judge failure pending review (ADR 0082)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source: str = Field(min_length=1, max_length=200)
+    execution_id: str = Field(min_length=1, max_length=200)
+    question_id: str = Field(pattern=r"^H[FOA]-0[1-7]$")
+    verdict: Literal["confirmed", "rejected"]
+    reviewer: str
+    note: str = Field(default="", max_length=500)
+
+
 class Decision(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -490,6 +503,49 @@ def build_workspace_router(
                 "rows": len(live),
             },
         }
+
+    @router.get("/evals/hhh/cases")
+    def hhh_cases(source: str = "online") -> dict[str, Any]:
+        """Case-level HHH results for the live store or one stored run (ADR 0082)."""
+        from dispute_agent.api.hhh_eval import OnlineHHH, case_results
+        from dispute_agent.api.online_judge import FILE
+
+        try:
+            return case_results(source, OnlineHHH(data.DATA / FILE))
+        except KeyError:
+            raise HTTPException(status_code=404, detail="No such evaluation run.") from None
+
+    @router.get("/evals/hhh/reviews")
+    def hhh_reviews() -> dict[str, Any]:
+        from dispute_agent.api.hhh_eval import OnlineHHH, review_queue
+        from dispute_agent.api.online_judge import FILE
+
+        return {"items": review_queue(OnlineHHH(data.DATA / FILE))}
+
+    @router.post("/evals/hhh/reviews")
+    def hhh_review(
+        body: HhhReview, x_review_token: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        """A listed reviewer confirms or rejects a judge failure (the same gate as approvals)."""
+        from dispute_agent.api.hhh_eval import OnlineHHH, record_review
+        from dispute_agent.api.online_judge import FILE
+
+        reviewer = decider(body.reviewer, x_review_token)
+        try:
+            record_review(
+                OnlineHHH(data.DATA / FILE),
+                source=body.source,
+                execution_id=body.execution_id,
+                question_id=body.question_id,
+                verdict=body.verdict,
+                reviewer=body.reviewer,
+                note=body.note,
+            )
+        except KeyError:
+            raise HTTPException(status_code=404, detail="No such answer to review.") from None
+        except ValueError as refused:
+            raise HTTPException(status_code=409, detail=str(refused)) from None
+        return {"ok": True, "reviewer": reviewer.id}
 
     @router.get("/team")
     def team() -> dict[str, Any]:

@@ -144,9 +144,15 @@ def _run_row(s: dict[str, Any]) -> dict[str, Any]:
 
 
 def _online(store: OnlineEvals) -> None:
+    from dispute_agent.api import paid_evals
+
     on = store.is_on()
     with st.container(key="card-online-switch"):
-        wanted = st.toggle("Online evaluation", value=on, key=SWITCH)
+        wanted = st.toggle(
+            "Online evaluation", value=on, key=SWITCH, disabled=not paid_evals.ENABLED
+        )
+        if not paid_evals.ENABLED:
+            st.caption(paid_evals.REASON)
         if wanted != on:
             store.set_on(wanted)
             on = wanted

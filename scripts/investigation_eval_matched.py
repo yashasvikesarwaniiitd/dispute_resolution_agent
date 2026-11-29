@@ -136,6 +136,11 @@ def main() -> int:
     from dispute_agent.modules.evals.investigation import GRADER_VERSION, grade, load_cases
 
     settings = Settings()
+    from dispute_agent.api.paid_evals import refusal
+
+    if args.paid and refusal():
+        print(refusal())
+        return 2
     if args.paid and not settings.anthropic_api_key:
         print("Refused: ANTHROPIC_API_KEY is not set.")
         return 2

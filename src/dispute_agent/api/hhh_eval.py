@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 from sqlalchemy import text
 
+from dispute_agent.api import paid_evals
 from dispute_agent.kernel.domain.errors import BudgetExceeded
 from dispute_agent.modules.evals.hhh.capture import build
 from dispute_agent.modules.evals.hhh.checks import (
@@ -43,6 +44,7 @@ from dispute_agent.modules.evals.hhh.golden import (
     judge_view,
     load_golden,
 )
+from dispute_agent.modules.evals.hhh.questions import IDS as QUESTION_IDS
 from dispute_agent.modules.evals.hhh.questions import JUDGED_IDS
 from dispute_agent.modules.evals.hhh.schema import (
     RUBRIC_VERSION,
@@ -52,7 +54,7 @@ from dispute_agent.modules.evals.hhh.schema import (
     ExecutionRecords,
     Graded,
 )
-from dispute_agent.modules.evals.hhh.scoring import combine, rows, summary
+from dispute_agent.modules.evals.hhh.scoring import apply_reviews, combine, rows, summary
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -381,7 +383,17 @@ def load_runs(folder: Path = RUNS) -> list[dict[str, Any]]:
             continue
         if isinstance(found, dict) and found.get("kind") == "hhh" and "summary" in found:
             out.append(found | {"file": path.name})
-    return out
+    # By when they ran, not by file name: a judge run must not sort below code runs of a day before.
+    return sorted(out, key=lambda r: str(r.get("ran_at") or ""))
+
+
+def spent_usd(record: Mapping[str, Any]) -> str | None:
+    """What a run really cost: the hard cap's tally (every request, failed ones included), else
+    the call log's, else the sum over judged executions (older runs)."""
+    found = (record.get("provider_requests") or {}).get("charged_usd") or (
+        record.get("calls") or {}
+    ).get("cost_usd")
+    return str(found) if found is not None else record.get("cost_usd")
 
 
 def records_for(conn: Connection, proposal_id: str) -> ExecutionRecords:
@@ -442,6 +454,10 @@ create table if not exists hhh_executions (
     proposal_id text not null, created_at text not null, sampled integer not null,
     why text not null, status text not null, input_json text not null, result_json text not null,
     error text, judged_at text);
+create table if not exists hhh_reviews (
+    source text not null, execution_id text not null, question_id text not null,
+    verdict text not null, reviewer text not null, note text not null, reviewed_at text not null,
+    primary key (source, execution_id, question_id));
 """
 
 
@@ -553,6 +569,37 @@ class OnlineHHH:
                 )
                 changed += 1
         return changed
+
+    def review(
+        self,
+        source: str,
+        execution_id: str,
+        question_id: str,
+        verdict: str,
+        reviewer: str,
+        note: str,
+    ) -> None:
+        """A person's verdict on a judge failure pending review; a later one replaces it."""
+        with closing(self._connect()) as c, c:
+            c.execute(
+                "insert or replace into hhh_reviews values (?, ?, ?, ?, ?, ?, ?)",
+                (source, execution_id, question_id, verdict, reviewer, note, _now()),
+            )
+
+    def reviews(self, source: str) -> dict[str, dict[str, dict[str, Any]]]:
+        """execution_id -> question_id -> {verdict, by, note, at} for one source."""
+        if not self.path.is_file():
+            return {}
+        with closing(self._connect()) as c:
+            found = c.execute(
+                "select execution_id, question_id, verdict, reviewer, note, reviewed_at "
+                "from hhh_reviews where source = ?",
+                (source,),
+            ).fetchall()
+        out: dict[str, dict[str, dict[str, Any]]] = {}
+        for ex, q, verdict, by, note, at in found:
+            out.setdefault(ex, {})[q] = {"verdict": verdict, "by": by, "note": note, "at": at}
+        return out
 
     def rows(self) -> list[dict[str, Any]]:
         if not self.path.is_file():
@@ -728,6 +775,174 @@ def online_summary(store: OnlineHHH) -> dict[str, Any]:
     }
 
 
+# -- the Evals screen: judge comparison, case-level results, human review -----------------------
+
+ONLINE = "online"
+
+
+def labels_for(record: Mapping[str, Any]) -> Mapping[str, Mapping[str, Graded]] | None:
+    """The labels a stored run was scored on (golden or held-out), or None (live, unlabelled)."""
+    from dispute_agent.modules.evals.hhh.golden import dataset_path
+
+    path = dataset_path(record.get("dataset") or {})
+    return load_golden(path).labels if path else None
+
+
+def _source(source: str, store: OnlineHHH) -> tuple[list[dict[str, Any]], Any]:
+    """The results of one source: the live store, or a stored run named by its file (only a
+    file the runs folder lists, so a request can never reach another path)."""
+    if source == ONLINE:
+        return [r["result"] for r in store.rows()], None
+    record = next((r for r in load_runs() if r["file"] == source), None)
+    if record is None:
+        raise KeyError(source)
+    return list(record["executions"]), labels_for(record)
+
+
+def judge_comparison(runs: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Every judge run side by side, each on the labels it was scored on and on the questions
+    the judge was actually asked: agreement where it answered, failure precision and recall,
+    false alarms, coverage and cost."""
+    out = []
+    for r in runs:
+        labels = labels_for(r)
+        if labels is None:
+            continue
+        executions = r["executions"]
+        # Runs before the judge was narrowed asked every judged question; later runs record
+        # what they asked (nothing, for an execution the judge never reached).
+        scope = {
+            e["execution_id"]: {
+                q: labels[e["execution_id"]][q] for q in e.get("judge_questions", JUDGED_IDS)
+            }
+            for e in executions
+        }
+        raw = {e["execution_id"]: answers_of(e, "judge_answers") for e in executions}
+        answered = [
+            (ex, q)
+            for ex, cells in scope.items()
+            for q, want in cells.items()
+            if want.answer in (Answer.YES, Answer.NO)
+            and q in raw[ex]
+            and raw[ex][q].answer in (Answer.YES, Answer.NO)
+        ]
+        agree = sum(1 for ex, q in answered if raw[ex][q].answer is scope[ex][q].answer)
+        found = failure_detection(scope, raw)
+        spent = spent_usd(r)
+        out.append(
+            {
+                "file": r["file"],
+                "prompt": (r.get("judge") or {}).get("prompt"),
+                "model": (r.get("judge") or {}).get("model"),
+                "dataset": (r.get("dataset") or {}).get("version"),
+                "ran_at": r.get("ran_at"),
+                "executions": len(executions),
+                "answered_executions": sum(1 for e in executions if e.get("judge_answers")),
+                "stopped": r.get("stopped"),
+                "agree": agree,
+                "answered_cells": len(answered),
+                "failures": found["failures"],
+                "found": found["found"],
+                "missed": found["missed"],
+                "false_alarms": found["false_alarms"],
+                "precision": found["precision"],
+                "recall": found["recall"],
+                "cost_usd": str(spent) if spent is not None else None,
+            }
+        )
+    return out
+
+
+def case_results(source: str, store: OnlineHHH) -> dict[str, Any]:
+    """One source's executions, question by question: the final answer and who gave it, the
+    judge's raw verdict, the label when the run has one, and any person's review (applied)."""
+    executions, labels = _source(source, store)
+    reviews = store.reviews(source)
+    out = []
+    for r in executions:
+        ex = r["execution_id"]
+        stored = answers_of(r)
+        answers = apply_reviews(stored, reviews.get(ex, {}))
+        raw = answers_of(r, "judge_answers")
+        questions = []
+        for q in QUESTION_IDS:
+            got = answers[q]
+            want = labels[ex][q] if labels else None
+            questions.append(
+                {
+                    "id": q,
+                    "answer": got.answer.value,
+                    "source": got.source,
+                    "reason": got.reason,
+                    "evidence": got.evidence,
+                    "pending": stored[q].answer is Answer.PENDING_REVIEW,
+                    "review": reviews.get(ex, {}).get(q),
+                    "judge": (
+                        {"answer": raw[q].answer.value, "reason": raw[q].reason}
+                        if q in raw
+                        else None
+                    ),
+                    "label": {"answer": want.answer.value, "reason": want.reason} if want else None,
+                }
+            )
+        out.append(
+            {
+                "execution_id": ex,
+                "case_id": r.get("case_id"),
+                "judged": bool(r.get("judged")),
+                "judge_error": (r.get("judge") or {}).get("error"),
+                "rows": rows(answers),
+                "questions": questions,
+            }
+        )
+    return {"source": source, "labelled": labels is not None, "executions": out}
+
+
+def review_queue(store: OnlineHHH) -> list[dict[str, Any]]:
+    """Every judge failure pending review, in the live store and in every stored run, with
+    the review a person gave it, if any."""
+    items = []
+    for source in (ONLINE, *(r["file"] for r in reversed(load_runs()))):
+        executions, _ = _source(source, store)
+        reviews = store.reviews(source)
+        for r in executions:
+            for q, got in answers_of(r).items():
+                if got.answer is Answer.PENDING_REVIEW:
+                    items.append(
+                        {
+                            "source": source,
+                            "execution_id": r["execution_id"],
+                            "question_id": q,
+                            "reason": got.reason,
+                            "evidence": got.evidence,
+                            "review": reviews.get(r["execution_id"], {}).get(q),
+                        }
+                    )
+    return items
+
+
+def record_review(
+    store: OnlineHHH,
+    *,
+    source: str,
+    execution_id: str,
+    question_id: str,
+    verdict: str,
+    reviewer: str,
+    note: str,
+) -> None:
+    """Store a person's verdict. Only a judge failure pending review can be reviewed: code's
+    answers are proofs and a judge's Yes is not a failure (KeyError: no such cell; ValueError:
+    not pending)."""
+    executions, _ = _source(source, store)
+    record = next((r for r in executions if r["execution_id"] == execution_id), None)
+    if record is None or question_id not in record["answers"]:
+        raise KeyError(f"{source}: {execution_id} {question_id}")
+    if answers_of(record)[question_id].answer is not Answer.PENDING_REVIEW:
+        raise ValueError("Only a judge failure pending review can be reviewed.")
+    store.review(source, execution_id, question_id, verdict, reviewer, note)
+
+
 def dashboard(online: OnlineHHH, golden: Golden | None = None) -> dict[str, Any]:
     """Everything the Evals screen shows for HHH, from stored files only: nothing is run."""
     from dispute_agent.modules.evals.hhh.golden import BLIND, MIN_AGREEMENT, split
@@ -763,9 +978,10 @@ def dashboard(online: OnlineHHH, golden: Golden | None = None) -> dict[str, Any]
             {
                 "file": r["file"],
                 "label": r.get("label"),
+                "dataset": (r.get("dataset") or {}).get("version"),
                 "ran_at": r.get("ran_at"),
                 "judge": r.get("judge"),
-                "cost_usd": r.get("cost_usd"),
+                "cost_usd": spent_usd(r),
                 "lines": r["summary"]["lines"],
                 "code_contradictions": len(
                     (r.get("agreement") or {}).get("code_contradictions") or []
@@ -774,6 +990,9 @@ def dashboard(online: OnlineHHH, golden: Golden | None = None) -> dict[str, Any]
             for r in reversed(runs)
         ],
         "latest_offline": runs[-1]["summary"] if runs else None,
+        "paid_evaluations": {"enabled": paid_evals.ENABLED, "reason": paid_evals.REASON},
+        "judge_comparison": judge_comparison(calibrations),
+        "pending_reviews": len([i for i in review_queue(online) if not i["review"]]),
         "calibration": {
             "threshold": MIN_AGREEMENT,
             "status": "not run" if not calibrations else "run",

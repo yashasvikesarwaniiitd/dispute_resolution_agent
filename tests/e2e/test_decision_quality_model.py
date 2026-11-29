@@ -75,8 +75,11 @@ def test_the_budget_stops_the_run_before_a_point_not_during_it() -> None:
     assert record["budget_usd"] == "0.04"
 
 
-def test_a_paid_run_is_refused_without_its_confirmations() -> None:
+def test_a_paid_run_is_refused_without_its_confirmations(monkeypatch: Any) -> None:
     import importlib.util
+
+    # The gates behind the global switch (paid evaluations are off: tests/unit/api/test_paid_evals.py).
+    monkeypatch.setattr("dispute_agent.api.paid_evals.ENABLED", True)
     from pathlib import Path
 
     path = Path(__file__).resolve().parents[2] / "scripts" / "decision_quality.py"

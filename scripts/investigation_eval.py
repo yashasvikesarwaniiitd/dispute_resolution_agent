@@ -96,6 +96,10 @@ def main() -> int:
 
 
 def _refusal(args: argparse.Namespace) -> str:
+    from dispute_agent.api.paid_evals import refusal
+
+    if refusal():
+        return refusal()
     if not args.yes_paid:
         return "Refused: this makes paid model calls; add --yes-paid to confirm."
     if args.cap is None or not Decimal(0) < args.cap <= MAX_CAP:

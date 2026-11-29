@@ -69,6 +69,10 @@ class OnlineEvals:
         return conn
 
     def is_on(self) -> bool:
+        from dispute_agent.api import paid_evals
+
+        if not paid_evals.ENABLED:
+            return False  # paid evaluations are off (ADR 0082 amendment 5)
         if not self.path.is_file():
             return False  # off until someone turns it on
         with closing(self._connect()) as c:
@@ -76,6 +80,10 @@ class OnlineEvals:
         return bool(row and row[0])
 
     def set_on(self, on: bool) -> None:
+        from dispute_agent.api import paid_evals
+
+        if on and not paid_evals.ENABLED:
+            raise PermissionError(paid_evals.REASON)
         with closing(self._connect()) as c, c:
             c.execute(
                 "insert into switch values (1, ?, ?) on conflict(id) do update "

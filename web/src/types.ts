@@ -365,6 +365,65 @@ export interface HhhAgreement {
   unmeasurable_questions: string[];
 }
 
+export interface HhhJudgeRun {
+  file: string;
+  prompt: string | null;
+  model: string | null;
+  dataset: string | null;
+  ran_at: string;
+  executions: number;
+  answered_executions: number;
+  stopped: string | null;
+  agree: number;
+  answered_cells: number;
+  failures: number;
+  found: number;
+  missed: number;
+  false_alarms: number;
+  precision: number | null;
+  recall: number | null;
+  cost_usd: string | null;
+}
+
+export interface HhhReview {
+  verdict: "confirmed" | "rejected";
+  by: string;
+  note: string;
+  at: string;
+}
+
+export interface HhhCaseResults {
+  source: string;
+  labelled: boolean;
+  executions: {
+    execution_id: string;
+    case_id: string | null;
+    judged: boolean;
+    judge_error: string | null;
+    rows: Record<string, string>;
+    questions: {
+      id: string;
+      answer: string;
+      source: string;
+      reason: string;
+      evidence: string;
+      pending: boolean;
+      review: HhhReview | null;
+      judge: { answer: string; reason: string } | null;
+      label: { answer: string; reason: string } | null;
+    }[];
+  }[];
+}
+
+export interface HhhReviewItem {
+  source: string;
+  execution_id: string;
+  question_id: string;
+  reason: string;
+  evidence: string;
+  review: HhhReview | null;
+}
+
 export interface Hhh {
   rubric_version: string;
   questions: { id: string; pillar: string; dimension: string; text: string; evaluator: string; calibrated: boolean }[];
@@ -376,9 +435,13 @@ export interface Hhh {
     individually_reviewed: number;
     summary: HhhSummary;
   };
+  paid_evaluations: { enabled: boolean; reason: string };
+  judge_comparison: HhhJudgeRun[];
+  pending_reviews: number;
   offline_runs: {
     file: string;
     label: string;
+    dataset?: string | null;
     ran_at: string;
     judge: { model?: string; prompt?: string } | null;
     cost_usd: string;

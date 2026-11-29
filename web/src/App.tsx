@@ -196,7 +196,7 @@ export function App() {
         ))}
       {route.page === "seller" && <SellerPage session={session} say={say} />}
       {route.page === "ledger" && <LedgerPage session={session} />}
-      {route.page === "evals" && <EvalsPage />}
+      {route.page === "evals" && <EvalsPage reviewer={reviewer} />}
       {route.page === "team" && <TeamPage />}
       {route.page === "patterns" && <PatternsPage />}
       {toast && (

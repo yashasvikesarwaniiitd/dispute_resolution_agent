@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "./api";
 import { go } from "./App";
 import { when } from "./lib";
+import { HhhCases, HhhReview, JudgeComparison, datasetName } from "./HhhViews";
 import type { Evals, Hhh, HhhLine, Ledger, RunSummary, Session, Team } from "./types";
 
 function useLoad<T>(path: string | null, every = 0): { data: T | null; error: string | null } {
@@ -134,15 +135,19 @@ const EVALUATOR: Record<string, string> = {
   judge_led: "judge led",
 };
 
-type EvalsView = "offline" | "online" | "calibration" | "dq";
+type EvalsView = "offline" | "online" | "calibration" | "cases" | "review" | "dq";
 
-export function EvalsPage() {
-  const { data, error } = useLoad<Evals>("/evals");
+export function EvalsPage({ reviewer }: { reviewer: string | null }) {
+  const [reload, setReload] = useState(0);
+  const { data, error } = useLoad<Evals>(`/evals?r=${reload}`);
   const [view, setView] = useState<EvalsView>("offline");
+  const pending = data?.hhh.pending_reviews ?? 0;
   const tabs: [EvalsView, string][] = [
     ["offline", "HHH offline"],
     ["online", "HHH online"],
-    ["calibration", "Judge calibration"],
+    ["calibration", "Judges"],
+    ["cases", "Case results"],
+    ["review", pending ? `Human review (${pending})` : "Human review"],
     ["dq", "Decision Quality (v1 history)"],
   ];
   return (
@@ -163,12 +168,20 @@ export function EvalsPage() {
             </button>
           ))}
         </div>
+        {data && !data.hhh.paid_evaluations.enabled && (
+          <div className="banner caution" role="status">
+            <b>Paid evaluations are off</b>
+            {data.hhh.paid_evaluations.reason} Everything here is read from stored results and code's free checks.
+          </div>
+        )}
         {error && <p className="error-line">{error}</p>}
         {data && view === "offline" && <HhhOffline hhh={data.hhh} />}
         {data && view === "online" && (
           <HhhOnline hhh={data.hhh} on={data.online.on} spent={data.online.spent_usd} cap={data.online.cap_usd} />
         )}
         {data && view === "calibration" && <HhhCalibration hhh={data.hhh} />}
+        {data && view === "cases" && <HhhCases hhh={data.hhh} />}
+        {data && view === "review" && <HhhReview reviewer={reviewer} onChanged={() => setReload((n) => n + 1)} />}
         {data && view === "dq" && <DecisionQualityHistory data={data} />}
       </div>
     </div>
@@ -291,6 +304,7 @@ function HhhOffline({ hhh }: { hhh: Hhh }) {
                   <th>When</th>
                   <th>What ran</th>
                   <th>Judge</th>
+                  <th>Dataset</th>
                   {PILLARS.map((p) => (
                     <th key={p}>{p}</th>
                   ))}
@@ -303,7 +317,8 @@ function HhhOffline({ hhh }: { hhh: Hhh }) {
                   <tr key={r.file}>
                     <td>{day(r.ran_at)}</td>
                     <td>{words(r.label)}</td>
-                    <td>{r.judge?.model ?? "none: code only"}</td>
+                    <td>{r.judge?.prompt?.replace("hhh_judge/", "judge ") ?? "none: code only"}</td>
+                    <td>{datasetName(r.dataset)}</td>
                     {PILLARS.map((p) => {
                       const l = r.lines[p];
                       return (
@@ -317,7 +332,7 @@ function HhhOffline({ hhh }: { hhh: Hhh }) {
                       );
                     })}
                     <td>{r.code_contradictions === 0 ? "no contradiction" : `${r.code_contradictions} contradict`}</td>
-                    <td className="n">{r.cost_usd}</td>
+                    <td className="n">{Number(r.cost_usd ?? 0).toFixed(4)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -342,8 +357,11 @@ function HhhOnline({ hhh, on, spent, cap }: { hhh: Hhh; on: boolean; spent: stri
         <p style={{ margin: "6px 0 0" }}>
           Code grades every live AI execution, free. The judge reads only sampled ones, and only while online evaluation
           is switched on: every credit, uphold, request, rejected draft and manipulation flag, plus a configured share
-          of the rest. Spent USD {Number(spent).toFixed(4)} of the USD {cap} cap. Switching it on spends money, so it
-          needs the owner's authorisation and is not offered here. Nothing here ever changes a case.
+          of the rest. Spent USD {Number(spent).toFixed(4)} of the USD {cap} cap.{" "}
+          {hhh.paid_evaluations.enabled
+            ? "Switching it on spends money, so it needs the owner's authorisation and is not offered here."
+            : "Paid evaluations are disabled, so it cannot be switched on."}{" "}
+          Nothing here ever changes a case.
         </p>
       </div>
       <div className="grid4">
@@ -413,6 +431,7 @@ function HhhCalibration({ hhh }: { hhh: Hhh }) {
   const noFailures = hhh.golden.summary.questions.filter((q) => q.no === 0 && q.yes > 0).map((q) => q.question_id);
   return (
     <>
+      <JudgeComparison runs={hhh.judge_comparison} />
       <div className={`banner ${c.runs.length ? "agent" : "caution"}`}>
         <b>Judge calibration: {c.status}</b>
         The judge must agree with the approved labels on at least {pct(c.threshold)} of the cells for each question, and
@@ -471,7 +490,7 @@ function HhhCalibration({ hhh }: { hhh: Hhh }) {
                 {c.runs.map((r) => (
                   <tr key={r.file}>
                     <td>{day(r.ran_at)}</td>
-                    <td>{r.dataset ? (r.dataset.startsWith("heldout") ? `held-out (${r.dataset})` : `golden v${r.dataset}`) : ""}</td>
+                    <td>{datasetName(r.dataset)}</td>
                     <td>{r.side}</td>
                     <td className="n">{r.judge ? `${r.judge.agree} of ${r.judge.cells}` : ""}</td>
                     <td className="n">{r.judge?.misses ?? ""}</td>

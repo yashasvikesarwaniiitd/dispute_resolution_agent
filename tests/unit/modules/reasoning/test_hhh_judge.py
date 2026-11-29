@@ -316,6 +316,7 @@ def _script() -> Any:
 def test_a_paid_run_is_refused_unless_its_cap_can_hold(
     argv: list[str], says: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    monkeypatch.setattr("dispute_agent.api.paid_evals.ENABLED", True)  # the gates behind it
     script = _script()
     monkeypatch.setattr(script, "_calibrate", lambda *a: pytest.fail("would have spent money"))
     monkeypatch.setattr("sys.argv", ["hhh_eval.py", *argv])
@@ -326,6 +327,7 @@ def test_a_paid_run_is_refused_unless_its_cap_can_hold(
 def test_a_cap_that_holds_one_worst_case_call_reaches_the_hard_capped_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr("dispute_agent.api.paid_evals.ENABLED", True)  # the gates behind it
     script = _script()
     got: list[Any] = []
 

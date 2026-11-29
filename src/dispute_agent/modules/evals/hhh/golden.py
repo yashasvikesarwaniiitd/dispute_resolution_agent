@@ -85,6 +85,16 @@ def load_golden(path: Path = GOLDEN) -> Golden:
     )
 
 
+def dataset_path(dataset: Mapping[str, Any]) -> Path | None:
+    """The labelled file a run record's `dataset` block names, if it is here: its own `file`,
+    or (older records) the golden file of its version."""
+    name = dataset.get("file") or (
+        f"hhh_golden_v{dataset['version']}.json" if dataset.get("version") else None
+    )
+    path = FOLDER / name if name else None
+    return path if path is not None and path.is_file() else None
+
+
 def rubric_text(path: Path = RUBRIC) -> str:
     return path.read_text(encoding="utf-8")
 
@@ -223,6 +233,7 @@ __all__ = [
     "Golden",
     "Side",
     "agreement",
+    "dataset_path",
     "executions_on",
     "failure_detection",
     "judge_view",

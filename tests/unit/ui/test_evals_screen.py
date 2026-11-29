@@ -39,6 +39,25 @@ def test_offline_shows_the_stored_runs(data: Path) -> None:
     assert "DQ-10" in shown and "DQ-17" in shown  # the two the AI got wrong
 
 
+@pytest.fixture
+def paid_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The switch's own behaviour, with paid evaluations allowed (they are off in the product)."""
+    monkeypatch.setattr("dispute_agent.api.paid_evals.ENABLED", True)
+
+
+def test_with_paid_evaluations_off_the_switch_cannot_be_turned_on(data: Path) -> None:
+    from dispute_agent.api.paid_evals import REASON
+
+    store = OnlineEvals(data / FILE)
+    at = AppTest.from_function(_evals, default_timeout=30).run()
+    at.segmented_control(key="evals-view").set_value("Online").run()
+    assert at.toggle(key="online-switch").disabled and REASON in _text(at)
+    with pytest.raises(PermissionError):
+        store.set_on(True)
+    assert not store.is_on()
+
+
+@pytest.mark.usefixtures("paid_on")
 def test_the_switch_turns_online_evaluation_on_and_off(data: Path) -> None:
     store = OnlineEvals(data / FILE)
     at = AppTest.from_function(_evals, default_timeout=30).run()
@@ -50,6 +69,7 @@ def test_the_switch_turns_online_evaluation_on_and_off(data: Path) -> None:
     assert not store.is_on()
 
 
+@pytest.mark.usefixtures("paid_on")
 def test_a_flagged_live_decision_is_listed_with_why(data: Path) -> None:
     from dispute_agent.api.online_judge import JudgedReasoner
     from dispute_agent.modules.reasoning.llm.judge import evidence_lines
