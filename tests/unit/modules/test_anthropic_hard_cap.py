@@ -5,8 +5,9 @@ worst case. No network: the SDK is the offline stub."""
 from __future__ import annotations
 
 from decimal import Decimal
+from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import pytest
 from pydantic import SecretStr
@@ -21,9 +22,6 @@ from dispute_agent.modules.model_gateway.anthropic_direct.gateway import (
 from dispute_agent.modules.model_gateway.anthropic_direct.hard_cap import HardCapClient
 from tests.anthropic_stub import MODEL, PRICE, StubMessages
 from tests.model_fixtures import request, valid_answer
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 def _capped(
@@ -115,3 +113,52 @@ def test_the_judge_built_with_a_hard_cap_has_no_hidden_sdk_retries(tmp_path: Pat
     assert isinstance(client, HardCapClient) and client.cap_usd == Decimal("0.08")
     assert client.client.max_retries == 0
     assert judge.gateway.secondary is None
+
+
+def test_clients_that_share_a_budget_never_pass_its_cap_together() -> None:
+    one, cap, _ = _capped(["server"] * 20, "1")
+    with pytest.raises(TransientPortError):
+        one.complete(request())
+    worst = cap.spent_usd
+    cap.cap_usd = worst * 2  # room for exactly one more worst case, whichever client asks
+    messages = StubMessages([valid_answer()] * 5)
+    other = AnthropicDirectGateway(
+        model=MODEL, price=PRICE, client=cap.share(SimpleNamespace(messages=messages))
+    )
+    other.complete(request())  # fits: costs far less than its worst case
+    with pytest.raises(BudgetExceeded):
+        one.complete(request())  # the shared total now has no room for another worst case
+    assert cap.spent_usd <= cap.cap_usd and len(cap.attempts) == 3
+
+
+def test_the_runner_hook_turns_sdk_retries_off_and_shares_one_budget() -> None:
+    import importlib.util
+
+    root = Path(__file__).resolve().parents[3]
+    spec = importlib.util.spec_from_file_location(
+        "runner", root / "scripts" / "investigation_eval_matched.py"
+    )
+    assert spec and spec.loader
+    runner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runner)
+
+    class Sdk:
+        max_retries = 2
+
+        def with_options(self, max_retries: int) -> Any:
+            made = Sdk()
+            made.max_retries = max_retries
+            return made
+
+    seen: list[Any] = []
+    hard: list[Any] = []
+    hook = runner._hard_capped(lambda gw: seen.append(gw.client), hard, Decimal("0.05"))
+    first, second = (
+        SimpleNamespace(client=Sdk(), price=PRICE),
+        SimpleNamespace(client=Sdk(), price=PRICE),
+    )
+    hook(first)
+    hook(second)
+    assert all(isinstance(c, HardCapClient) and c.client.max_retries == 0 for c in seen)
+    assert seen[0].budget is seen[1].budget is hard[0].budget
+    assert hard[0].cap_usd == Decimal("0.05")

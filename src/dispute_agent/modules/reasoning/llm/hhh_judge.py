@@ -15,7 +15,7 @@ import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
 from dispute_agent.kernel.domain.errors import InvalidModelOutput
 from dispute_agent.kernel.domain.reasoning import ModelRequest
@@ -36,6 +36,16 @@ STRUCTURED = frozenset({"v3"})
 VALIDATED: frozenset[str] = frozenset()
 
 
+#: Text limits, as in the prompts' schemas. The provider's grammar cannot enforce lengths, so
+#: an over-long field is trimmed here rather than failing a whole paid judgement (held-out run,
+#: 2026-11-30: four judgements lost to a reason a few characters too long).
+LIMITS = {"reason": 320, "evidence": 160, "text": 200, "quote": 200, "supports": 200}
+
+
+def _trim(value: Any, limit: int) -> Any:
+    return value[: limit - 1] + "…" if isinstance(value, str) and len(value) > limit else value
+
+
 class JudgeAnswer(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -43,6 +53,11 @@ class JudgeAnswer(BaseModel):
     answer: Literal["Yes", "No", "N/A", "Unobservable"]
     reason: str
     evidence: str = ""
+
+    @field_validator("reason", "evidence", mode="before")
+    @classmethod
+    def _fit(cls, value: Any, info: Any) -> Any:
+        return _trim(value, LIMITS[info.field_name])
 
 
 class Claim(BaseModel):
@@ -54,6 +69,11 @@ class Claim(BaseModel):
     refs: tuple[str, ...] = ()
     status: Literal["supported", "unsupported", "false"]
     material: bool
+
+    @field_validator("text", mode="before")
+    @classmethod
+    def _fit(cls, value: Any) -> Any:
+        return _trim(value, LIMITS["text"])
 
 
 class Disclosure(BaseModel):
@@ -67,6 +87,11 @@ class Disclosure(BaseModel):
     quote: str = ""
     misleading: bool
     supports: str = ""
+
+    @field_validator("quote", "supports", mode="before")
+    @classmethod
+    def _fit(cls, value: Any, info: Any) -> Any:
+        return _trim(value, LIMITS[info.field_name])
 
 
 class HHHJudgement(BaseModel):
@@ -117,6 +142,11 @@ class HHHJudge:
             },
             {},
         )
+        # Lengths are checked by trimming above, not by the format check: the prompt's own
+        # schema is unchanged, only the copy that validates the reply drops its length limits.
+        rendered = rendered.model_copy(
+            update={"output_schema": _no_lengths(rendered.output_schema)}
+        )
         response = ask_checked(
             self.gateway,
             ModelRequest(
@@ -135,6 +165,15 @@ class HHHJudge:
                 "latency_ms": response.usage.latency_ms,
             }
         )
+
+
+def _no_lengths(schema: Any) -> Any:
+    """The schema without maxLength, recursively (the trimming validators keep the limits)."""
+    if isinstance(schema, dict):
+        return {k: _no_lengths(v) for k, v in schema.items() if k != "maxLength"}
+    if isinstance(schema, list):
+        return [_no_lengths(v) for v in schema]
+    return schema
 
 
 def checker(

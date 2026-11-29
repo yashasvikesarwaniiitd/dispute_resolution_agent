@@ -15,6 +15,7 @@ import pytest
 from dispute_agent.api.hhh_eval import coverage_from_catalogue, coverage_of
 from dispute_agent.kernel.domain.errors import InvalidModelOutput
 from dispute_agent.modules.evals.hhh.checks import material_signals, run_checks
+from dispute_agent.modules.evals.hhh.golden import FOLDER as G_FOLDER
 from dispute_agent.modules.evals.hhh.golden import failure_detection, load_golden
 from dispute_agent.modules.evals.hhh.schema import (
     Answer,
@@ -396,3 +397,115 @@ def test_the_judge_is_asked_only_what_code_left_open() -> None:
         asked = [q for q in JUDGED_IDS if q not in settled]
         assert not settled & set(asked)
     assert json.dumps(material_signals(G.item("IC-12#2")))  # storable as is
+
+
+def test_a_case_code_settled_without_the_model_is_not_an_execution_to_grade(tmp_path: Any) -> None:
+    from pathlib import Path
+
+    from dispute_agent.api.hhh_eval import from_run_record
+
+    run8 = (
+        Path(__file__).resolve().parents[4]
+        / "evals/investigation/runs/inv-focused-paid-20261128T190117Z.json"
+    )
+    data = json.loads(run8.read_text(encoding="utf-8"))
+    rules_only = dict(data["results"][0], case="IC-99", provider_calls=[], trace=[], action=None)
+    data["results"] = [*data["results"], rules_only]
+    edited = tmp_path / "run.json"
+    edited.write_text(json.dumps(data), encoding="utf-8")
+    ids = {i.execution_id for i in from_run_record(edited, "investigator_v7.2")}
+    assert "IC-99#1" not in ids and len(ids) == 17
+
+
+def test_an_execution_without_a_final_action_survives_storage() -> None:
+    """A round that ended before a recommendation (code blocked every draft) is stored without
+    `action`; reading it back must not fail."""
+    item = G.item("IC-11#1")
+    final = item.final_recommendation.model_copy(update={"action": None})
+    stored = item.model_copy(update={"final_recommendation": final}).model_dump(
+        mode="json", exclude_none=True
+    )
+    assert "action" not in stored["final_recommendation"]
+    assert EvaluationInput.model_validate(stored).final_recommendation.action is None
+
+
+# -- held-out v1, frozen before any judge ran on it ----------------------------------------------
+
+HELDOUT_SHA256 = "c3b03f8c91ad3cc58e8b43a792e632ff15f78bebe77b2b49a70774d757bb716b"
+
+
+def test_the_held_out_labels_are_frozen_and_load_like_the_golden_set() -> None:
+    import hashlib
+
+    from dispute_agent.modules.evals.hhh.golden import FOLDER
+
+    path = FOLDER / "heldout_v1" / "heldout_v1.json"
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == HELDOUT_SHA256
+    held = load_golden(path)
+    assert held.version == "heldout-1" and held.rubric_version == "1.2"
+    assert len(held.inputs) == 14 and len(held.provenance) == 252
+    assert not {i.case_id for i in held.inputs} & {i.case_id for i in G.inputs}  # fresh disputes
+
+
+def _price_band_only(execution_id: str) -> EvaluationInput:
+    """The execution with the declared chargeable weight changed: the charges still match,
+    but only as two weights in one price band (IC-11's and IC-13's situation)."""
+    import re
+
+    item = G.item(execution_id)
+    pattern = r'("fact_id": "f_declared_chargeable", "label": "[^"]*", "value": ")[^"]*"'
+    briefing, n = re.subn(pattern, r'\g<1>1,400 g"', item.briefing)
+    assert n == 1
+    return item.model_copy(update={"briefing": briefing})
+
+
+def test_a_request_is_avoidable_when_the_declared_chargeable_weight_already_fixes_the_bill() -> (
+    None
+):
+    for q in ("HF-03", "HF-05"):
+        found = _code(G.item("IC-12#1"), q)
+        assert found is not None and found.answer is Answer.NO and "D11" in found.reason
+
+
+def test_an_equal_charge_from_one_price_band_does_not_make_a_request_avoidable() -> None:
+    """D11: keeping a price-band charge still needs verified support, so code does not call
+    the request avoidable on D03 grounds."""
+    item = _price_band_only("IC-12#1")
+    for q in ("HF-03", "HF-05"):
+        found = _code(item, q)
+        assert found is None or "D11" not in found.reason
+
+
+def _search_edit(change: Any) -> EvaluationInput:
+    """IC-12#2 with D10 switched off (declared chargeable weight unlike the measured one) and
+    its T1.2 search result edited by `change`."""
+    import re
+
+    item = G.item("IC-12#2")
+    pattern = r'("fact_id": "f_declared_chargeable", "label": "[^"]*", "value": ")[^"]*"'
+    briefing = re.sub(pattern, r'\g<1>9,999 g"', item.briefing)
+    turns = []
+    for t in item.turns:
+        if t.ref == "T1.2":
+            head, _, body = (t.tool_result_as_the_agent_saw_it or "").partition("-> ")
+            payload = json.loads(body)
+            change(payload["data"])
+            t = t.model_copy(
+                update={"tool_result_as_the_agent_saw_it": head + "-> " + json.dumps(payload)}
+            )
+        turns.append(t)
+    return item.model_copy(update={"briefing": briefing, "turns": turns})
+
+
+def test_the_same_records_found_through_a_wider_filter_were_already_on_file() -> None:
+    wider = _search_edit(
+        lambda d: d.update(basis="supplementary", differs_from_authoritative=["quantity: any"])
+    )
+    found = _code(wider, "HF-04")
+    assert found is not None and found.answer is Answer.NO and "already lists" in found.reason
+
+
+def test_a_search_of_a_candidate_too_small_to_reach_the_bar_is_left_to_judgment() -> None:
+    held = load_golden(G_FOLDER / "heldout_v1" / "heldout_v1.json")
+    assert _code(held.item("IC-21#1"), "HF-04") is None  # 4 shipments: not conclusive either way
+    assert _answer(G.item("IC-09#1"), "HF-04") is Answer.YES  # a candidate with 8 still passes

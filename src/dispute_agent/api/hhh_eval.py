@@ -236,6 +236,7 @@ def run(
         }
         record["dataset"] = {
             "version": golden.version,
+            "file": golden.file,
             "sha256": golden.sha256,
             "executions": [i.execution_id for i in items],
         }
@@ -324,6 +325,8 @@ def from_run_record(path: Path, arm: str) -> list[EvaluationInput]:
     for x in data["results"]:
         if x.get("arm") != arm:
             continue
+        if not x.get("provider_calls"):
+            continue  # code settled the case without the model: no AI execution to grade
         calls = [{"user": c["input"]["user"], "output": c["output"]} for c in x["provider_calls"]]
         drafts = [json.loads(c["output"]) for c in x["provider_calls"]]
         final = (
@@ -782,6 +785,8 @@ def dashboard(online: OnlineHHH, golden: Golden | None = None) -> dict[str, Any]
                 {
                     "file": r["file"],
                     "side": r.get("split"),
+                    #: Which labels the run was scored on (golden or held-out).
+                    "dataset": (r.get("dataset") or {}).get("version"),
                     "ran_at": r.get("ran_at"),
                     "judge": (r.get("agreement") or {}).get("judge"),
                 }

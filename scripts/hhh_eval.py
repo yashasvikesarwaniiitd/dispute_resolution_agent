@@ -55,7 +55,8 @@ def main() -> int:
 
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("golden")
+    gold = sub.add_parser("golden")
+    gold.add_argument("--golden", type=Path, help="labelled dataset (default: the current golden)")
     rec = sub.add_parser("record")
     rec.add_argument("path", type=Path)
     rec.add_argument("--arm", required=True)
@@ -69,14 +70,15 @@ def main() -> int:
     cal.add_argument("--yes-paid", action="store_true", help="confirm real model calls")
     cal.add_argument("--route", default="anthropic_direct")
     cal.add_argument("--prompt-version", default=VERSION)
+    cal.add_argument("--golden", type=Path, help="labelled dataset (default: the current golden)")
     args = parser.parse_args()
 
     from dispute_agent.api.hhh_eval import from_run_record, run, save
     from dispute_agent.modules.evals.hhh.golden import load_golden
 
     if args.command == "golden":
-        golden = load_golden()
-        record = run(golden.inputs, label="golden-code", golden=golden)
+        golden = load_golden(args.golden) if args.golden else load_golden()
+        record = run(golden.inputs, label=f"{golden.version}-code", golden=golden)
         return _report(record, save(record))
     if args.command == "record":
         record = run(from_run_record(args.path, args.arm), label=f"record-{args.arm}")
@@ -121,7 +123,10 @@ def _calibrate(args: argparse.Namespace) -> int:
         version=args.prompt_version,
         hard_cap=True,
     )
-    record = calibrate(args.side, judge, progress=keep)
+    from dispute_agent.modules.evals.hhh.golden import load_golden
+
+    golden = load_golden(args.golden) if args.golden else None
+    record = calibrate(args.side, judge, golden=golden, progress=keep)
     record["calls"] = call_log_summary(log)
     record["provider_requests"] = provider_summary(judge.gateway.primary.client)
     record["cap_usd"] = str(args.cap)

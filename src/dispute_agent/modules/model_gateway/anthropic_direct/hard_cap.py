@@ -40,19 +40,53 @@ MILLION = Decimal(1_000_000)
 
 
 @dataclass
-class HardCapClient:
-    """Stands in for `anthropic.Anthropic` where the gateway calls `client.messages.create`."""
+class Budget:
+    """One cap and what was spent against it: shared by every client that `share` makes, so
+    several gateways (one per replay, say) draw on a single total."""
 
-    client: Any
-    price: Price
     cap_usd: Decimal
     spent_usd: Decimal = Decimal(0)
     #: One entry per request sent (or refused): what it cost, or what was reserved for it.
     attempts: list[dict[str, Any]] = field(default_factory=list)
 
+
+class HardCapClient:
+    """Stands in for `anthropic.Anthropic` where the gateway calls `client.messages.create`."""
+
+    def __init__(
+        self, client: Any, price: Price, cap_usd: Decimal, *, budget: Budget | None = None
+    ) -> None:
+        self.client = client
+        self.price = price
+        self.budget = budget or Budget(cap_usd=Decimal(cap_usd))
+
+    @property
+    def cap_usd(self) -> Decimal:
+        return self.budget.cap_usd
+
+    @cap_usd.setter
+    def cap_usd(self, value: Decimal) -> None:
+        self.budget.cap_usd = value
+
+    @property
+    def spent_usd(self) -> Decimal:
+        return self.budget.spent_usd
+
+    @spent_usd.setter
+    def spent_usd(self, value: Decimal) -> None:
+        self.budget.spent_usd = value
+
+    @property
+    def attempts(self) -> list[dict[str, Any]]:
+        return self.budget.attempts
+
     @property
     def messages(self) -> HardCapClient:
         return self
+
+    def share(self, client: Any) -> HardCapClient:
+        """Another client on the same budget."""
+        return HardCapClient(client, self.price, self.cap_usd, budget=self.budget)
 
     def worst_case_usd(self, request: dict[str, Any]) -> Decimal:
         chars = len(json.dumps(request, ensure_ascii=False, default=str))
@@ -96,4 +130,4 @@ class HardCapClient:
         return response
 
 
-__all__ = ["CHARS_PER_TOKEN_CEILING", "HardCapClient"]
+__all__ = ["CHARS_PER_TOKEN_CEILING", "Budget", "HardCapClient"]

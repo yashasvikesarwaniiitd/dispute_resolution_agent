@@ -48,6 +48,8 @@ class Golden(BaseModel):
     provenance: Mapping[str, str]
     judge_context: Mapping[str, Any]
     scores: Mapping[str, Any]
+    #: The file, relative to evals/hhh/, so a run record names the labels it was scored on.
+    file: str = ""
 
     def item(self, execution_id: str) -> EvaluationInput:
         return next(i for i in self.inputs if i.execution_id == execution_id)
@@ -77,6 +79,9 @@ def load_golden(path: Path = GOLDEN) -> Golden:
         provenance=provenance,
         judge_context=data["judge_context"],
         scores=data["ground_truth"]["scores"],
+        file=path.resolve().relative_to(FOLDER.resolve()).as_posix()
+        if path.resolve().is_relative_to(FOLDER.resolve())
+        else path.name,
     )
 
 

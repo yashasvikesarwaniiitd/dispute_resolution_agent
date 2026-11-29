@@ -370,3 +370,32 @@ def test_the_report_reproduces_the_v1_baseline_numbers() -> None:
     assert (s["yes_no_agree"], s["yes_no_cells"]) == (204, 221)
     assert (s["failures"], s["found"], s["missed"], s["false_alarms"]) == (13, 3, 10, 7)
     assert "## Disagreements: missed failure (10)" in report.markdown(record, "run.json")
+
+
+def test_an_over_long_reason_is_trimmed_not_a_lost_judgement(tmp_path: Path) -> None:
+    """The provider cannot enforce text lengths: a reason over the limit is kept, trimmed, and
+    the request's schema carries no maxLength for the reply check to fail on."""
+    seen: list[Any] = []
+
+    def long_reasons(ex: str, asked: list[str]) -> dict[str, Any]:
+        out = _labels(ex, asked)
+        for a in out["answers"]:
+            a["reason"] = "x" * 900
+            a["evidence"] = "y" * 400
+        return out
+
+    result = evaluate(
+        G.item("IC-11#1"), judge=_judge(long_reasons, tmp_path, seen), context=CONTEXT
+    )
+    answers = result["judge_answers"]
+    assert answers and all(
+        len(a["reason"]) == 320 and len(a["evidence"]) == 160 for a in answers.values()
+    )
+    assert "maxLength" not in json.dumps(seen[0].prompt.output_schema)
+
+
+def test_the_prompt_files_keep_their_length_limits() -> None:
+    schema = (Path(__file__).resolve().parents[4] / "prompts/hhh_judge/v3/schema.json").read_text(
+        "utf-8"
+    )
+    assert '"maxLength": 320' in schema

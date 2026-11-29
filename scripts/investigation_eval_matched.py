@@ -56,6 +56,21 @@ RESERVE = (
 )
 
 
+def _hard_capped(init: Any, hard: list[Any], cap: Decimal) -> Any:
+    """Wrap a gateway's post-init so its client, made with retries off, draws on the one
+    shared hard cap; the recording wrapper `init` puts on top still sees every request."""
+    from dispute_agent.modules.model_gateway.anthropic_direct.hard_cap import HardCapClient
+
+    def capped(self: Any) -> None:
+        raw = self.client.with_options(max_retries=0)
+        if not hard:
+            hard.append(HardCapClient(raw, self.price, cap))
+        self.client = hard[0].share(raw)
+        init(self)
+
+    return capped
+
+
 def spent(logs: Path) -> Decimal:
     from dispute_agent.infra.sqlite.model_call_log import open_model_call_log
 
@@ -91,6 +106,12 @@ def main() -> int:
     parser.add_argument("--arms", default=",".join(ARMS))
     parser.add_argument("--no-langfuse", action="store_true")
     parser.add_argument(
+        "--hard-cap",
+        action="store_true",
+        help="also cap every provider request at --cap, worst cases reserved, SDK retries off "
+        "(HardCapClient, ADR 0082 amendment 2): the total can never pass --cap",
+    )
+    parser.add_argument(
         "--thinking-display",
         choices=["summarized", "omitted"],
         default=None,
@@ -119,6 +140,8 @@ def main() -> int:
         print("Refused: ANTHROPIC_API_KEY is not set.")
         return 2
     current_arm = {"arm": ""}
+    #: The one budget every hard-capped client draws on (--hard-cap).
+    hard: list[Any] = []
     if args.dry:
         _fake_provider(current_arm)
 
@@ -190,6 +213,8 @@ def main() -> int:
                 if not args.dry:
                     self.client = _Recording(self.client, content)  # every prompt and reply
 
+            if args.hard_cap and not args.dry:
+                tracking = _hard_capped(tracking, hard, total_cap)
             adg.AnthropicDirectGateway.__post_init__ = tracking  # type: ignore[method-assign]
             outcome = replay(case, at_round(models_for(case, turns), case.round))
             wall_ms = int((time.monotonic() - started) * 1000)
@@ -331,6 +356,17 @@ def main() -> int:
         "billed_usd": str(total),
         "stopped": stopped,
         "logs": str(logs),
+        "hard_cap": (
+            {
+                "cap_usd": str(hard[0].cap_usd),
+                "charged_usd": str(hard[0].spent_usd),
+                "requests": len(hard[0].attempts),
+                "failed_charged_worst_case": sum(1 for a in hard[0].attempts if a.get("estimated")),
+                "refused": sum(1 for a in hard[0].attempts if a["outcome"] == "refused_by_cap"),
+            }
+            if hard
+            else None
+        ),
         "results": results,
     }
     folder = ROOT / "evals" / "investigation" / "runs"

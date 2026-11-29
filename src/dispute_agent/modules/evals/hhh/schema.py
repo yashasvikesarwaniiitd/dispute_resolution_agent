@@ -54,7 +54,7 @@ class Turn(BaseModel):
 class FinalRecommendation(BaseModel):
     model_config = _OPEN
 
-    action: str | None
+    action: str | None = None  # None: the round ended before a final recommendation
     reason_code: str | None = None
     confidence: str | None = None
     rationale: str = ""

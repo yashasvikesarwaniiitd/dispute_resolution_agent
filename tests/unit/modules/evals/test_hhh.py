@@ -507,8 +507,12 @@ def test_a_look_up_that_returned_only_what_the_briefing_listed_is_unnecessary() 
             lambda d: d["records"].append({"ref": "SHP-NEW"}) or d.update(matched=3),
         ),
         (
-            "another population than the briefing's",
-            lambda d: d.update(differs_from_authoritative=["quantity: any"], basis="supplementary"),
+            "another population, with a record the briefing does not list",
+            lambda d: (
+                d.update(differs_from_authoritative=["quantity: any"], basis="supplementary")
+                or d["records"].append({"ref": "SHP-NEW"})
+                or d.update(matched=3)
+            ),
         ),
         ("it surfaced a conflict", lambda d: d.update(conflicts_with_this_parcel=["photo"])),
     ],

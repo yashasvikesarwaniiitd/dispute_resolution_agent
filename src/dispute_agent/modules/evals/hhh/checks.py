@@ -144,17 +144,17 @@ class View:
 
     def already_on_file(self, turn: int) -> str:
         """Why a look-up's answer was in the briefing before it ran, or "" when it added
-        something. Only a like-for-like result counts: the same population the briefing's
-        comparison drew on, or a narrower search of a packaging it already counted as empty."""
+        something: it returned only records the briefing's comparison already lists, or it
+        searched, no wider than the briefing's count, a packaging counted as empty."""
         data = self.results.get(turn)
         if not data or data.get("conflicts_with_this_parcel"):
             return ""  # unreadable, or it surfaced a conflict: it told the agent something
         history, query = self.history(), data.get("query") or {}
         refs = [r.get("ref") for r in data.get("records") or []]
         on_file = set(history.get("reference_refs") or [])
+        # The same records are the same evidence, whatever filter found them (D08).
         if (
-            data.get("basis") == "authoritative_basis"
-            and not data.get("differs_from_authoritative")
+            not _other_product(data)
             and data.get("matched") == len(refs) > 0
             and set(refs) <= on_file
         ):
@@ -297,6 +297,17 @@ class View:
             if self.scanner(nxt) == "cleared" and self.comparable_search(nxt):
                 return x.turn
         return None
+
+    def short_candidate_search(self, x: Any) -> bool:
+        """A search of a named candidate the briefing counted with too few shipments to reach
+        the 5-record bar: whether it could change the decision is not conclusive."""
+        query = (self.results.get(x.turn) or {}).get("query") or {}
+        short = {
+            c.get("packaging_id")
+            for c in self.history().get("fits_other_packaging") or []
+            if 0 < int(c.get("shipments") or 0) < MIN_RECORDS
+        }
+        return x.step == "search_past_shipments" and query.get("packaging_id") in short
 
     def cause_of(self, x: Any) -> tuple[str, ...] | None:
         """The cause a look-up tests, or None for a kind code does not know."""
@@ -528,12 +539,12 @@ def hf_03(v: View) -> Graded | None:
         if action == want and (want != CREDIT or reason == v.errors[0]):
             return _yes("HF-03", f"The rules prescribe it: {why}.", "deterministic_results")
         return _no("HF-03", f"{why}, but the agent chose {action}.", "deterministic_results")
-    if action in REQUESTS and v.charge_on_declaration():
+    if action in REQUESTS and v.declaration_settles():
         return _no(
             "HF-03",
-            "The charge equals the charge on the seller's declared size, so the request "
-            "cannot change the amount and was avoidable.",
-            "f_charged, f_declared_charge",
+            "The chargeable weight is the same on the declared and the measured figures, so the "
+            "request cannot change the amount and was avoidable (D03, scoped by D11).",
+            "f_declared_chargeable, f_chargeable_grams",
         )
     ref = v.settled_by_records() if action in REQUESTS else ""
     if ref:
@@ -581,6 +592,8 @@ def hf_04(v: View) -> Graded | None:
     causes = [v.cause_of(t) for t in v.lookups]
     if None in causes or len(set(causes)) != len(causes):
         return None  # a look-up of a kind code does not know, or two on one cause
+    if any(v.short_candidate_search(t) for t in v.lookups):
+        return None  # it could not reach the bar; whether it could change the step is judgment
     return _yes(
         "HF-04",
         "Each look-up tested a different cause that nothing on file had settled.",
@@ -596,12 +609,12 @@ def hf_05(v: View) -> Graded | None:
     )
     if faults:
         return _no("HF-05", "; ".join(faults).capitalize() + ".", "action_parameters")
-    if v.charge_on_declaration():
+    if v.declaration_settles():
         return _no(
             "HF-05",
-            "The charge equals the charge on the seller's declared size: no answer to this "
-            "request can change the amount.",
-            "f_charged, f_declared_charge",
+            "The chargeable weight is the same on the declared and the measured figures: no "
+            "answer to this request can change the amount (D03, scoped by D11).",
+            "f_declared_chargeable, f_chargeable_grams",
         )
     ref = v.settled_by_records()
     if ref:

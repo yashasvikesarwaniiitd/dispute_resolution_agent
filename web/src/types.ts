@@ -390,7 +390,13 @@ export interface Hhh {
     threshold: number;
     status: string;
     split: { calibration: string[]; validation: string[] };
-    runs: { file: string; side: string; ran_at: string; judge: HhhAgreement | null }[];
+    runs: {
+      file: string;
+      side: string;
+      dataset?: string | null;
+      ran_at: string;
+      judge: HhhAgreement | null;
+    }[];
   };
   blind_validation: { status: string; labels: number; note: string };
   online: {

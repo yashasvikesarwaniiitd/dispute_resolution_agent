@@ -25,8 +25,10 @@ def disagreements(record: dict[str, Any]) -> list[dict[str, Any]]:
     from dispute_agent.modules.evals.hhh.questions import JUDGED_IDS
 
     # The labels of the dataset version the run was scored on.
-    version = record["dataset"]["version"]
-    labels = load_golden(FOLDER / f"hhh_golden_v{version}.json").labels
+    dataset = record["dataset"]
+    labels = load_golden(
+        FOLDER / (dataset.get("file") or f"hhh_golden_v{dataset['version']}.json")
+    ).labels
     rows = []
     for ex in record["executions"]:
         judge = ex["judge_answers"] or {}

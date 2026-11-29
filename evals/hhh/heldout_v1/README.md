@@ -1,7 +1,30 @@
-# HHH held-out validation set v1: proposal for review
+# HHH held-out validation set v1
 
-Status: **proposal**. Nothing is generated: generating the executions makes paid calls and needs the
-PM's approval. The selection is in `selection.yaml`.
+Status: **generated, labelled, frozen and judged once** (2026-11-30). The project closed after this
+cycle; no further paid run. Results: `final_qc.md`. The proposal that started it follows below.
+
+## What was done
+
+- **Generated** 15 executions of investigator v7.2 under a hard cap at the provider client
+  (USD 0.0352). IC-05 made no model call (code alone finds it ineligible), so 14 are graded.
+- **Frozen inputs:** `heldout_v1_inputs.json`. **Labels:** 252, blind to any judge output (three
+  AI labellers given only the kit; 43 ambiguities flagged), adjudicated under D04, D07 and D08 and
+  the PM's decisions D11 and D12, then frozen in `heldout_v1.json` (hash pinned in a test) before
+  the judge ran.
+- **Judge v3** ran once (USD 0.0548, hard cap USD 0.0648): it reached 9 of 14 executions before
+  the cap and answered 4; five judgements were lost to an output limit and a text-length check
+  (fixed afterwards, not re-run). The cycle spent USD 0.0899 of USD 0.10.
+
+## Limits of these labels
+
+AI-assisted, like the golden set, and written by the same model family that wrote code's checks:
+not independent human ground truth. The PM ruled on the material ambiguities only.
+
+---
+
+## The proposal (2026-11-29)
+
+As proposed before approval (kept for the record). The selection is in `selection.yaml`.
 
 ## Why it is needed
 

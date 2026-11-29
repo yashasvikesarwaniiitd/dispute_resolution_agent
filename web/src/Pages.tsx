@@ -458,6 +458,7 @@ function HhhCalibration({ hhh }: { hhh: Hhh }) {
               <thead>
                 <tr>
                   <th>When</th>
+                  <th>Dataset</th>
                   <th>Side</th>
                   <th className="n">Agree</th>
                   <th className="n">Missed failures</th>
@@ -470,6 +471,7 @@ function HhhCalibration({ hhh }: { hhh: Hhh }) {
                 {c.runs.map((r) => (
                   <tr key={r.file}>
                     <td>{day(r.ran_at)}</td>
+                    <td>{r.dataset ? (r.dataset.startsWith("heldout") ? `held-out (${r.dataset})` : `golden v${r.dataset}`) : ""}</td>
                     <td>{r.side}</td>
                     <td className="n">{r.judge ? `${r.judge.agree} of ${r.judge.cells}` : ""}</td>
                     <td className="n">{r.judge?.misses ?? ""}</td>
