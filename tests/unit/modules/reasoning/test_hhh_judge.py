@@ -281,6 +281,10 @@ def _script() -> Any:
         (["calibrate", "--side", "all", "--cap", "1.50", "--yes-paid"], "above USD 1.00"),
         # Below one worst-case call: the guard could not keep the cap, so nothing is sent.
         (["calibrate", "--side", "all", "--cap", "0.005", "--yes-paid"], "worst-case call"),
+        (
+            ["calibrate", "--side", "all", "--cap", "0.08", "--yes-paid", "--route", "fake"],
+            "anthropic_direct",
+        ),
     ],
 )
 def test_a_paid_run_is_refused_unless_its_cap_can_hold(
@@ -293,23 +297,24 @@ def test_a_paid_run_is_refused_unless_its_cap_can_hold(
     assert says in capsys.readouterr().out
 
 
-def test_the_guard_sits_one_worst_case_call_below_the_cap(
+def test_a_cap_that_holds_one_worst_case_call_reaches_the_hard_capped_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     script = _script()
-    got: list[Decimal] = []
+    got: list[Any] = []
 
-    def record(args: Any, guard: Decimal) -> int:
-        got.append(guard)
+    def record(args: Any) -> int:
+        got.append(args)
         return 0
 
     monkeypatch.setattr(script, "_calibrate", record)
     monkeypatch.setattr(
-        "sys.argv", ["hhh_eval.py", "calibrate", "--side", "all", "--cap", "0.10", "--yes-paid"]
+        "sys.argv", ["hhh_eval.py", "calibrate", "--side", "all", "--cap", "0.08", "--yes-paid"]
     )
     assert script.main() == 0
+    assert got[0].cap == Decimal("0.08") and got[0].route == "anthropic_direct"
     worst = Decimal(script.estimate("v2")["usd_worst_single_call"])
-    assert got == [Decimal("0.10") - worst] and Decimal("0.005") < worst < Decimal("0.02")
+    assert Decimal("0.005") < worst < Decimal("0.02")
 
 
 def test_the_run_reports_every_call_from_its_own_log(tmp_path: Path) -> None:

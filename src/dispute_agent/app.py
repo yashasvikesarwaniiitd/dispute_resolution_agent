@@ -1481,10 +1481,13 @@ def build_hhh_judge(
     log_path: Path,
     fake_answer: Callable[[ModelRequest], str | dict[str, object]] | None = None,
     version: str | None = None,
+    hard_cap: bool = False,
 ) -> Any:
     """The HHH judge (ADR 0082) on `route`, behind the spending guard and `cap_usd`, with its
     own call log. Built only by the calibration script (--yes-paid and a cap) or the online job
-    while the Evals switch is on; `route="fake"` with `fake_answer` is the free, scripted judge."""
+    while the Evals switch is on; `route="fake"` with `fake_answer` is the free, scripted judge.
+    `hard_cap`: `cap_usd` is also enforced per provider request, worst cases reserved
+    (anthropic_direct only; ADR 0082 amendment 2)."""
     from dispute_agent.infra.clock import SystemClock
     from dispute_agent.infra.ids import UlidIdGenerator
     from dispute_agent.modules.reasoning.llm.hhh_judge import VERSION, HHHJudge
@@ -1506,11 +1509,30 @@ def build_hhh_judge(
         log_path=log_path,
         fake_answer=fake_answer,
     )
+    if hard_cap:
+        _hard_cap(gateway, cap_usd)
     # allow_inactive: the prompt stays inactive until calibration passes (it is the test).
     return HHHJudge(
         prompts=FilePromptRegistry(PROMPTS_DIR, allow_inactive=True),
         gateway=gateway,
         version=version or VERSION,
+    )
+
+
+def _hard_cap(gateway: Any, cap_usd: Decimal) -> None:
+    """Put the provider client of a guarded Anthropic route behind a hard cap, with the SDK's
+    own retries off so every request passes the cap. Refused for any other shape: a failover
+    route would be a way round it."""
+    from dispute_agent.modules.model_gateway.anthropic_direct.gateway import (
+        AnthropicDirectGateway,
+    )
+    from dispute_agent.modules.model_gateway.anthropic_direct.hard_cap import HardCapClient
+
+    primary = getattr(gateway, "primary", None)
+    if not isinstance(primary, AnthropicDirectGateway) or getattr(gateway, "secondary", None):
+        raise ConfigError("a hard cap needs the anthropic_direct route with no failover route")
+    primary.client = HardCapClient(
+        client=primary.client.with_options(max_retries=0), price=primary.price, cap_usd=cap_usd
     )
 
 

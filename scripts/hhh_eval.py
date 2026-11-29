@@ -9,10 +9,10 @@
 judge can answer reads Not sampled. `estimate` renders the judge's prompt for every golden
 execution and prices it from config/pricing.yaml, prompt cache included; nothing is sent.
 
-`calibrate` makes PAID calls to Claude Haiku through the spending guard: refused without
---yes-paid and a --cap. The cap is hard: the guard checks spend before each call, so it is set
-one worst-case call below the cap, and retries go through the same guard. Each run has its own
-call log, so earlier runs never use up its cap. Every judged execution is appended to a
+`calibrate` makes PAID calls to Claude Haiku: refused without --yes-paid and a --cap. The cap
+is hard: every provider request passes a cap at the client (hard_cap.py) that reserves the
+request's worst case before sending it, counts a reply at its exact cost and a failure at its
+worst case; the SDK's hidden retries are off. Each run has its own call log and its own cap. Every judged execution is appended to a
 `.partial.jsonl` file as it finishes, so a run that is stopped keeps what was paid for.
 `--side validation` is the held-out half (evals/hhh/splits_v1.yaml): run it only on a frozen
 prompt, never to tune one. Every run is written to evals/hhh/runs/.
@@ -84,14 +84,13 @@ def main() -> int:
     if refused:
         print(refused)
         return 2
-    guard = args.cap - Decimal(estimate(args.prompt_version)["usd_worst_single_call"])
-    if guard <= 0:
+    if args.cap < Decimal(estimate(args.prompt_version)["usd_worst_single_call"]):
         print(f"Refused: --cap {args.cap} does not cover one worst-case call.")
         return 2
-    return _calibrate(args, guard)
+    return _calibrate(args)
 
 
-def _calibrate(args: argparse.Namespace, guard: Decimal) -> int:
+def _calibrate(args: argparse.Namespace) -> int:
     from dispute_agent.api.hhh_eval import RUNS, calibrate, save
     from dispute_agent.app import build_hhh_judge
     from dispute_agent.infra.settings import Settings
@@ -100,17 +99,23 @@ def _calibrate(args: argparse.Namespace, guard: Decimal) -> int:
     name = f"hhh-calibration-{args.side}-{args.prompt_version}-{stamp}"
     log = ROOT / "data" / f"{name}-calls.sqlite3"  # its own log: its own cap
     partial = RUNS / f"{name}.partial.jsonl"
-    print(f"cap USD {args.cap}; guard USD {guard:.4f} (one worst-case call below); log {log.name}")
+    print(f"hard cap USD {args.cap}, worst case reserved per request; log {log.name}")
 
     def keep(result: dict[str, Any]) -> None:
         with partial.open("a", encoding="utf-8") as out:
             out.write(json.dumps(result, ensure_ascii=False) + "\n")
 
     judge = build_hhh_judge(
-        Settings(), route=args.route, cap_usd=guard, log_path=log, version=args.prompt_version
+        Settings(),
+        route=args.route,
+        cap_usd=args.cap,
+        log_path=log,
+        version=args.prompt_version,
+        hard_cap=True,
     )
     record = calibrate(args.side, judge, progress=keep)
     record["calls"] = call_log_summary(log)
+    record["provider_requests"] = provider_summary(judge.gateway.primary.client)
     record["cap_usd"] = str(args.cap)
     path = save(record)
     partial.unlink(missing_ok=True)  # the full record now holds every result
@@ -142,6 +147,40 @@ def call_log_summary(log: Path) -> dict[str, Any]:
     }
 
 
+def provider_summary(cap: Any) -> dict[str, Any]:
+    """What the hard cap saw, request by request: exact cost of every reply (prompt cache
+    included), the worst case charged for every failure, and what the cache saved."""
+    from dispute_agent.modules.model_gateway.anthropic_direct.gateway import (
+        CACHE_READ_FACTOR,
+        CACHE_WRITE_FACTOR,
+    )
+
+    ok = [a for a in cap.attempts if a["outcome"] == "ok"]
+    failed = [a for a in cap.attempts if a.get("estimated")]
+    price_in = cap.price.input_per_mtok / Decimal(1_000_000)
+    read = sum(a["cache_read"] for a in ok)
+    written = sum(a["cache_write"] for a in ok)
+    saved = read * price_in * (1 - CACHE_READ_FACTOR) - written * price_in * (
+        CACHE_WRITE_FACTOR - 1
+    )
+    return {
+        "requests": len(cap.attempts),
+        "answered": len(ok),
+        "failed_charged_worst_case": len(failed),
+        "refused_by_cap": sum(a["outcome"] == "refused_by_cap" for a in cap.attempts),
+        "charged_usd": str(cap.spent_usd),
+        "of_which_failures_usd": str(sum((Decimal(a["charged_usd"]) for a in failed), Decimal(0))),
+        "cap_usd": str(cap.cap_usd),
+        "input_uncached": sum(a["input_uncached"] for a in ok),
+        "cache_write": written,
+        "cache_read": read,
+        "output": sum(a["output"] for a in ok),
+        "requests_reading_cache": sum(a["cache_read"] > 0 for a in ok),
+        "cache_saved_usd": str(round(saved, 6)),
+        "attempts": cap.attempts,
+    }
+
+
 def _refusal(args: argparse.Namespace) -> str:
     if not args.yes_paid:
         return "Refused: calibration makes paid model calls. Pass --yes-paid with the owner's approval."
@@ -149,6 +188,8 @@ def _refusal(args: argparse.Namespace) -> str:
         return "Refused: pass --cap, the USD the whole run may spend."
     if args.cap > MAX_CAP:
         return f"Refused: --cap above USD {MAX_CAP} needs a code change and the owner's approval."
+    if args.route != "anthropic_direct":
+        return "Refused: the hard cap is enforced on the anthropic_direct route only."
     return ""
 
 
