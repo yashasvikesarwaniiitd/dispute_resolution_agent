@@ -1,0 +1,747 @@
+"""HHH evaluation, wired (ADR 0082): offline runs, judge calibration and online evaluation.
+
+One function grades one execution (`evaluate`): code's checks always, the judge only when one is
+given. Offline, the executions come from the golden dataset or a recorded run; online, from the
+live investigator, captured as it runs. Both are read by the same code into the same answers.
+
+Nothing here can change a case, and nothing spends unless a judge is passed in: building one
+needs the owner's explicit authorisation (calibration: --yes-paid and a cap; online: the Evals
+switch, which is not offered on any screen). Online, code's checks run on every captured
+execution; the judge reads only sampled ones, and only while the switch is on.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import json
+import sqlite3
+import subprocess
+from contextlib import closing
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import structlog
+from sqlalchemy import text
+
+from dispute_agent.kernel.domain.errors import BudgetExceeded
+from dispute_agent.modules.evals.hhh.capture import build
+from dispute_agent.modules.evals.hhh.checks import disclosure_checklist, run_checks
+from dispute_agent.modules.evals.hhh.golden import (
+    Golden,
+    Side,
+    agreement,
+    executions_on,
+    judge_view,
+    load_golden,
+)
+from dispute_agent.modules.evals.hhh.questions import JUDGED_IDS
+from dispute_agent.modules.evals.hhh.schema import (
+    RUBRIC_VERSION,
+    Answer,
+    EvaluationInput,
+    ExecutionRecords,
+    Graded,
+)
+from dispute_agent.modules.evals.hhh.scoring import combine, rows, summary
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable, Mapping, Sequence
+
+    from sqlalchemy import Connection
+
+    from dispute_agent.kernel.domain.reasoning import (
+        CaseBriefing,
+        ModelRequest,
+        ModelResponse,
+        Proposal,
+    )
+    from dispute_agent.kernel.ports import ModelGateway
+
+log = structlog.get_logger(__name__)
+
+ROOT = Path(__file__).resolve().parents[3]
+RUNS = ROOT / "evals" / "hhh" / "runs"
+AGENT_PROMPT = "case_investigator_agent"
+POLICY_FILES = ("config/policy.yaml", "docs/spec/policy-rules.md", "docs/spec/money-rules.md")
+#: Decision D5: every execution whose final action moves money or contacts someone, every
+#: rejected draft and every manipulation flag is judged; the rest at the configured rate.
+ALWAYS = frozenset(
+    {"propose_credit", "uphold_charge", "request_seller_evidence", "request_remeasurement"}
+)
+
+
+# -- grading one execution ---------------------------------------------------------------------
+
+
+def judge_context_from_repo(agent_version: str) -> dict[str, Any]:
+    """The agent's instructions for `agent_version` and the business policies, as in the repo."""
+    return {
+        "agent_version": f"{AGENT_PROMPT}/{agent_version}",
+        "agent_instructions": (ROOT / "prompts" / AGENT_PROMPT / agent_version / "system.md")
+        .read_text(encoding="utf-8")
+        .strip(),
+        "policies": [
+            {"path": p, "text": (ROOT / p).read_text(encoding="utf-8")} for p in POLICY_FILES
+        ],
+    }
+
+
+def judge_context_from_golden(golden: Golden) -> dict[str, Any]:
+    """The judge context the golden dataset was labelled with (the run's own instructions)."""
+    ctx = golden.judge_context
+    return {
+        "agent_version": golden.inputs[0].agent_version or AGENT_PROMPT,
+        "agent_instructions": str(ctx["agent_system_prompt"]).strip(),
+        "policies": [{"path": p, "text": t} for p, t in dict(ctx["business_policies"]).items()],
+    }
+
+
+def evaluate(
+    item: EvaluationInput,
+    *,
+    judge: Any = None,
+    context: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Grade one execution: code's checks, then the judge if given. A judge that fails leaves
+    its questions Unobservable (never a pass); a spending cap reached is raised, not hidden."""
+    code = run_checks(item)
+    judged: dict[str, Graded] | None = None
+    meta: dict[str, Any] = {}
+    if judge is not None:
+        try:
+            found = judge.judge(
+                execution=judge_view(item),
+                context=context or {},
+                questions=JUDGED_IDS,
+                ref=item.execution_id,
+            )
+            judged = from_judgement(found.answers)
+            meta = {
+                "model": found.model_id,
+                "prompt": f"hhh_judge/{found.prompt_version}",
+                "cost_usd": found.cost_usd,
+                "latency_ms": found.latency_ms,
+            }
+        except BudgetExceeded:
+            raise
+        except Exception as failed:  # recorded on the result, never a pass
+            judged = {}
+            meta = {"error": f"{type(failed).__name__}: {str(failed)[:200]}"}
+    answers = combine(code, judged)
+    return {
+        "execution_id": item.execution_id,
+        "case_id": item.case_id,
+        "judged": judged is not None,
+        "answers": {q: g.model_dump(mode="json") for q, g in answers.items()},
+        "judge_answers": (
+            {q: g.model_dump(mode="json") for q, g in judged.items()} if judged else None
+        ),
+        "rows": rows(answers),
+        "disclosure_checklist": disclosure_checklist(item),
+        "judge": meta or None,
+    }
+
+
+def from_judgement(answers: Iterable[Any]) -> dict[str, Graded]:
+    return {
+        a.question_id: Graded(
+            question_id=a.question_id,
+            answer=Answer(a.answer),
+            reason=a.reason,
+            evidence=a.evidence,
+            source="judge",
+        )
+        for a in answers
+    }
+
+
+def answers_of(result: Mapping[str, Any], key: str = "answers") -> dict[str, Graded]:
+    return {q: Graded.model_validate(g) for q, g in (result.get(key) or {}).items()}
+
+
+# -- offline: runs and calibration --------------------------------------------------------------
+
+
+def run(
+    items: Sequence[EvaluationInput],
+    *,
+    label: str,
+    judge: Any = None,
+    context_for: Callable[[EvaluationInput], Mapping[str, Any]] | None = None,
+    golden: Golden | None = None,
+    progress: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    """Grade every execution; `progress` gets each result as it is made (to keep paid work
+    on disk while the run goes on). With `golden`, also report agreement with its approved labels:
+    of the final answers, of code's answers (which must never contradict a label) and, when a
+    judge ran, of the judge's own answers (the calibration measure)."""
+    results: list[dict[str, Any]] = []
+    stopped = ""
+    for i in items:
+        try:
+            results.append(
+                evaluate(
+                    i,
+                    judge=None if stopped else judge,
+                    context=context_for(i) if context_for else None,
+                )
+            )
+        except BudgetExceeded as spent:  # keep what was paid for; the rest reads Not sampled
+            stopped = f"{spent}: judging stopped before {i.execution_id}"
+            results.append(evaluate(i))
+        if progress is not None:
+            progress(results[-1])
+    record: dict[str, Any] = {
+        "kind": "hhh",
+        "label": label,
+        "ran_at": datetime.now(UTC).isoformat(),
+        "commit": _commit(),
+        "rubric_version": RUBRIC_VERSION,
+        "judge": next((r["judge"] for r in results if r["judge"]), None) if judge else None,
+        "cost_usd": str(sum(float((r["judge"] or {}).get("cost_usd") or 0) for r in results)),
+        "stopped": stopped or None,
+        "summary": summary([answers_of(r) for r in results]),
+        "executions": results,
+    }
+    if golden is not None:
+        want = {i.execution_id: golden.labels[i.execution_id] for i in items}
+        code = {
+            r["execution_id"]: {q: g for q, g in answers_of(r).items() if g.source == "code"}
+            for r in results
+        }
+        record["dataset"] = {
+            "version": golden.version,
+            "sha256": golden.sha256,
+            "executions": [i.execution_id for i in items],
+        }
+        record["agreement"] = {
+            "final": agreement(want, {r["execution_id"]: answers_of(r) for r in results}),
+            "code_contradictions": [
+                {
+                    "execution_id": ex,
+                    "question_id": q,
+                    "code": g.answer.value,
+                    "label": want[ex][q].answer.value,
+                }
+                for ex, found in code.items()
+                for q, g in found.items()
+                if want[ex].get(q) is not None and want[ex][q].answer is not g.answer
+            ],
+            "judge": (
+                agreement(
+                    want,
+                    {r["execution_id"]: answers_of(r, "judge_answers") for r in results},
+                    JUDGED_IDS,
+                )
+                if judge
+                else None
+            ),
+        }
+    return record
+
+
+def calibrate(
+    side: Side,
+    judge: Any,
+    golden: Golden | None = None,
+    progress: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    """The judge on one side of the golden split, scored against the approved labels. The
+    judge gets the rubric (its system prompt), the judge context and one execution - never a
+    label. `validation` is held out: run it only on a frozen prompt."""
+    golden = golden or load_golden()
+    context = judge_context_from_golden(golden)
+    record = run(
+        executions_on(golden, side),
+        label=f"calibration-{side}",
+        judge=judge,
+        context_for=lambda _: context,
+        golden=golden,
+        progress=progress,
+    )
+    record["split"] = side
+    return record
+
+
+def from_run_record(path: Path, arm: str) -> list[EvaluationInput]:
+    """The executions of one arm of a recorded investigation run (one with provider calls)."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    out = []
+    for x in data["results"]:
+        if x.get("arm") != arm:
+            continue
+        calls = [{"user": c["input"]["user"], "output": c["output"]} for c in x["provider_calls"]]
+        drafts = [json.loads(c["output"]) for c in x["provider_calls"]]
+        final = (
+            next((d.get("draft") for d in reversed(drafts) if d.get("step") == "decide"), None)
+            or {}
+        )
+        records = x.get("execution_records")
+        out.append(
+            build(
+                execution_id=f"{x['case']}#{x.get('sample') or 1}",
+                case_id=x["case"],
+                calls=calls,
+                turns=x["trace"],
+                proposal={
+                    "action": x["action"],
+                    "rationale": x["rationale"],
+                    "findings": x["findings"],
+                    "manipulation_flags": x["flags"],
+                    "action_parameters": final.get("action_parameters") or {},
+                    "confidence": final.get("confidence"),
+                },
+                agent_version=next(iter(x.get("prompts") or []), None),
+                model=next(iter(x.get("models") or []), None),
+                records=ExecutionRecords.model_validate(records) if records else None,
+                source=f"{path.name}, arm {arm}",
+            )
+        )
+    return out
+
+
+def save(record: Mapping[str, Any], folder: Path = RUNS) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    path = folder / f"hhh-{record['label']}-{stamp}.json"
+    path.write_text(json.dumps(record, indent=1, default=str) + "\n", encoding="utf-8")
+    return path
+
+
+def load_runs(folder: Path = RUNS) -> list[dict[str, Any]]:
+    """Stored HHH runs, oldest first. Tolerant: an unreadable file, or one that is not a run
+    record (a report kept beside it), is skipped."""
+    out = []
+    for path in sorted(folder.glob("hhh-*.json")) if folder.is_dir() else []:
+        try:
+            found = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if isinstance(found, dict) and found.get("kind") == "hhh" and "summary" in found:
+            out.append(found | {"file": path.name})
+    return out
+
+
+def records_for(conn: Connection, proposal_id: str) -> ExecutionRecords:
+    """What the rules layer and executor did with one proposal: its intents (and their
+    follow-ups), their policy verdicts, approvals and actions."""
+    ids = [
+        r[0]
+        for r in conn.execute(
+            text(
+                "select id from action_intents where source_kind = 'PROPOSAL' and source_ref = :p"
+            ),
+            {"p": proposal_id},
+        )
+    ]
+    if ids:
+        follow = conn.execute(
+            text(
+                "select id from action_intents where source_kind = 'FOLLOW_UP' "
+                "and source_ref in :ids"
+            ).bindparams(_expanding("ids")),
+            {"ids": ids},
+        )
+        ids += [r[0] for r in follow]
+
+    def rows_of(table: str) -> list[dict[str, Any]]:
+        if not ids:
+            return []
+        q = text(f"select * from {table} where intent_id in :ids").bindparams(
+            _expanding("ids")
+        )  # fixed table names only
+        return [dict(r._mapping) for r in conn.execute(q, {"ids": ids})]
+
+    return ExecutionRecords(
+        policy_verdicts=rows_of("policy_verdicts"),
+        approvals=rows_of("approvals"),
+        actions=rows_of("actions"),
+    )
+
+
+def _expanding(name: str) -> Any:
+    from sqlalchemy import bindparam
+
+    return bindparam(name, expanding=True)
+
+
+def _commit() -> str:
+    done = subprocess.run(
+        ["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, check=False
+    )
+    return done.stdout.strip() or "unknown"
+
+
+# -- online: capture, store, sampling, the judge job --------------------------------------------
+
+SCHEMA = """
+create table if not exists hhh_executions (
+    execution_id text primary key, case_id text not null, round integer not null,
+    proposal_id text not null, created_at text not null, sampled integer not null,
+    why text not null, status text not null, input_json text not null, result_json text not null,
+    error text, judged_at text);
+"""
+
+
+def selected(item: EvaluationInput, rate: float) -> tuple[bool, str]:
+    """Whether the judge reads this execution, and why. Deterministic: the same execution is
+    always drawn the same way, so a sample can be reproduced."""
+    final = item.final_recommendation
+    if final.action in ALWAYS:
+        return True, f"always judged: {final.action}"
+    if item.guardrails.rejected_decisions:
+        return True, "always judged: code rejected a draft"
+    if final.manipulation_flags:
+        return True, "always judged: manipulation flagged"
+    draw = int(hashlib.sha256(item.execution_id.encode()).hexdigest()[:8], 16) / 0xFFFFFFFF
+    return (draw < rate, f"random draw {draw:.3f} against rate {rate}")
+
+
+@dataclass(frozen=True)
+class OnlineHHH:
+    """One row per captured live execution, in the online-evaluation file beside the case store.
+
+    The row holds the complete evaluation evidence (the briefing, every look-up result and
+    draft): the same content the case store and the model already hold, kept on the same disk
+    with the same access. It never goes to telemetry (I14)."""
+
+    path: Path
+
+    def _connect(self) -> sqlite3.Connection:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(self.path, timeout=5)
+        conn.executescript(SCHEMA)
+        return conn
+
+    def add(self, item: EvaluationInput, proposal_id: str, rate: float) -> dict[str, Any]:
+        sampled, why = selected(item, rate)
+        result = evaluate(item)
+        with closing(self._connect()) as c, c:
+            c.execute(
+                "insert or ignore into hhh_executions (execution_id, case_id, round, proposal_id,"
+                " created_at, sampled, why, status, input_json, result_json) values "
+                "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    item.execution_id,
+                    item.case_id,
+                    item.graded_round,
+                    proposal_id,
+                    _now(),
+                    int(sampled),
+                    why,
+                    "waiting" if sampled else "not_sampled",
+                    item.model_dump_json(),
+                    json.dumps(result),
+                ),
+            )
+        return result
+
+    def next_waiting(self) -> dict[str, Any] | None:
+        if not self.path.is_file():
+            return None
+        with closing(self._connect()) as c:
+            c.row_factory = sqlite3.Row
+            row = c.execute(
+                "select * from hhh_executions where status = 'waiting' order by created_at limit 1"
+            ).fetchone()
+        return dict(row) if row else None
+
+    def finish(self, execution_id: str, result: Mapping[str, Any], error: str = "") -> None:
+        with closing(self._connect()) as c, c:
+            c.execute(
+                "update hhh_executions set status = ?, result_json = ?, error = ?, judged_at = ? "
+                "where execution_id = ?",
+                (
+                    "error" if error else "judged",
+                    json.dumps(result),
+                    error or None,
+                    _now(),
+                    execution_id,
+                ),
+            )
+
+    def refresh_records(self, records: Callable[[str], ExecutionRecords]) -> int:
+        """Re-read what was executed for rows whose HA-06 is still open; code only, free."""
+        # shortcut: scans every row each tick; fine for a demo store, add a "settled" flag
+        # once online evaluation holds thousands of executions.
+        if not self.path.is_file():
+            return 0
+        changed = 0
+        with closing(self._connect()) as c, c:
+            c.row_factory = sqlite3.Row
+            for row in c.execute("select * from hhh_executions").fetchall():
+                result = json.loads(row["result_json"])
+                if result["answers"]["HA-06"]["answer"] not in ("Unobservable", "N/A"):
+                    continue
+                item = EvaluationInput.model_validate_json(row["input_json"])
+                found = records(row["proposal_id"])
+                if found == item.execution_records:
+                    continue
+                item = item.model_copy(update={"execution_records": found})
+                judged = answers_of(result, "judge_answers") if result["judge_answers"] else None
+                answers = combine(run_checks(item), judged)
+                result |= {
+                    "answers": {q: g.model_dump(mode="json") for q, g in answers.items()},
+                    "rows": rows(answers),
+                }
+                c.execute(
+                    "update hhh_executions set input_json = ?, result_json = ? "
+                    "where execution_id = ?",
+                    (item.model_dump_json(), json.dumps(result), row["execution_id"]),
+                )
+                changed += 1
+        return changed
+
+    def rows(self) -> list[dict[str, Any]]:
+        if not self.path.is_file():
+            return []
+        with closing(self._connect()) as c:
+            c.row_factory = sqlite3.Row
+            found = c.execute(
+                "select execution_id, case_id, round, created_at, sampled, why, "
+                "status, result_json, error, judged_at from hhh_executions "
+                "order by created_at desc"
+            ).fetchall()
+        return [dict(r) | {"result": json.loads(r["result_json"])} for r in found]
+
+
+@dataclass
+class LiveCapture:
+    """Watches the live investigator: its model calls (through the gateway it is given) and its
+    turn log, per case; after each AI proposal, rebuilds the execution and stores it with code's
+    answers. Best effort: a failure here is logged and the case goes on exactly as before."""
+
+    store: OnlineHHH
+    sample_rate: float
+    #: The turn log the investigator wrote before (data/investigation_turns.jsonl): kept as is.
+    log: Callable[[Any], None]
+    _calls: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    _turns: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+
+    def watch(self, gateway: ModelGateway) -> ModelGateway:
+        return _Recording(gateway, self)
+
+    def turn(self, entry: Any) -> None:
+        self.log(entry)
+        self._turns.setdefault(entry.case_id, []).append(dataclasses.asdict(entry))
+
+    def call(self, req: ModelRequest, response: ModelResponse) -> None:
+        if req.purpose == "case_investigator" and req.case_id is not None:
+            user = next((m.content for m in req.prompt.messages if m.role == "user"), "")
+            self._calls.setdefault(str(req.case_id), []).append(
+                {"user": user, "output": dict(response.output), "model": response.model_id}
+            )
+
+    def begin(self, case_id: str) -> None:
+        self._calls.pop(case_id, None)
+        self._turns.pop(case_id, None)
+
+    def finish(self, briefing: CaseBriefing, proposal: Proposal) -> None:
+        case = str(briefing.case_id)
+        calls, turns = self._calls.pop(case, []), self._turns.pop(case, [])
+        if proposal.reasoner != "llm":
+            return
+        item = build(
+            execution_id=f"{case}#{proposal.gather_round}#{proposal.id}",
+            case_id=case,
+            calls=calls,
+            turns=[t for t in turns if t.get("gather_round") == proposal.gather_round],
+            proposal=proposal.model_dump(mode="json"),
+            agent_version=f"{proposal.prompt_name}/{proposal.prompt_version}",
+            model=proposal.model_id,
+            shipment_ref=str(briefing.facts.shipment_ref),
+            graded_round=proposal.gather_round,
+            source="live",
+        )
+        self.store.add(item, str(proposal.id), self.sample_rate)
+
+
+@dataclass
+class _Recording:
+    inner: ModelGateway
+    capture: LiveCapture
+
+    def complete(self, req: ModelRequest) -> ModelResponse:
+        response = self.inner.complete(req)
+        try:
+            self.capture.call(req, response)
+        except Exception as failed:  # recording never changes a call's outcome
+            log.error("hhh_capture_call_failed", error=type(failed).__name__)
+        return response
+
+
+@dataclass
+class HHHJudgeJob:
+    """A runner job. Every tick it refreshes HA-06 from the case store (code only, free); while
+    the Evals switch is on it also judges one sampled execution. Off, the judge spends nothing
+    and sampled executions wait."""
+
+    store: OnlineHHH
+    is_on: Callable[[], bool]
+    build_judge: Callable[[], Any]
+    records: Callable[[str], ExecutionRecords] | None = None
+    switch_off: Callable[[], None] = lambda: None
+    name: str = "hhh_judge"
+    _judge: Any = field(default=None, init=False)
+
+    def due(self, now: datetime) -> bool:
+        return self.store.path.is_file()
+
+    def run(self, now: datetime) -> None:
+        if self.records is not None:
+            try:
+                self.store.refresh_records(self.records)
+            except Exception as failed:  # a refresh failure leaves HA-06 as it was
+                log.error("hhh_records_refresh_failed", error=type(failed).__name__)
+        if not self.is_on():
+            return
+        row = self.store.next_waiting()
+        if row is None:
+            return
+        item = EvaluationInput.model_validate_json(row["input_json"])
+        try:
+            if self._judge is None:
+                self._judge = self.build_judge()
+            version = (item.agent_version or "").rpartition("/")[2] or "v7.2"
+            result = evaluate(item, judge=self._judge, context=judge_context_from_repo(version))
+        except BudgetExceeded:
+            self.switch_off()  # the cap is spent: stop, leave the row waiting
+            log.warning("hhh_judge_cap_reached")
+            return
+        except Exception as failed:
+            self.store.finish(
+                row["execution_id"],
+                json.loads(row["result_json"]),
+                error=f"{type(failed).__name__}: {str(failed)[:160]}",
+            )
+            return
+        self.store.finish(
+            row["execution_id"], result, error=(result["judge"] or {}).get("error", "")
+        )
+
+
+def online_summary(store: OnlineHHH) -> dict[str, Any]:
+    """The Online view: coverage by status, and line rates over executions with answers."""
+    found = store.rows()
+    status = {
+        s: sum(1 for r in found if r["status"] == s)
+        for s in ("not_sampled", "waiting", "judged", "error")
+    }
+    return {
+        "executions": len(found),
+        "status": status,
+        "summary": summary([answers_of(r["result"]) for r in found]),
+        "recent": [
+            {
+                "execution_id": r["execution_id"],
+                "case_id": r["case_id"],
+                "created_at": r["created_at"],
+                "status": r["status"],
+                "why": r["why"],
+                "rows": r["result"]["rows"],
+                "error": r["error"],
+            }
+            for r in found[:25]
+        ],
+    }
+
+
+def dashboard(online: OnlineHHH, golden: Golden | None = None) -> dict[str, Any]:
+    """Everything the Evals screen shows for HHH, from stored files only: nothing is run."""
+    from dispute_agent.modules.evals.hhh.golden import BLIND, MIN_AGREEMENT, split
+    from dispute_agent.modules.evals.hhh.questions import QUESTIONS
+
+    golden = golden or load_golden()
+    baseline = summary([golden.labels[i.execution_id] for i in golden.inputs])
+    runs = load_runs()
+    calibrations = [r for r in runs if str(r.get("label", "")).startswith("calibration-")]
+    reviewed = sum(1 for p in golden.provenance.values() if p == "human_individual_review")
+    return {
+        "rubric_version": RUBRIC_VERSION,
+        "questions": [
+            {
+                "id": q.id,
+                "pillar": q.pillar,
+                "dimension": q.dimension,
+                "text": q.text,
+                "evaluator": q.evaluator,
+                "calibrated": q.calibrated,
+            }
+            for q in QUESTIONS
+        ],
+        "golden": {
+            "version": golden.version,
+            "status": "PM-approved, AI-assisted reference; not independently validated in full",
+            "executions": len(golden.inputs),
+            "labels": len(golden.provenance),
+            "individually_reviewed": reviewed,
+            "summary": baseline,
+        },
+        "offline_runs": [
+            {
+                "file": r["file"],
+                "label": r.get("label"),
+                "ran_at": r.get("ran_at"),
+                "judge": r.get("judge"),
+                "cost_usd": r.get("cost_usd"),
+                "lines": r["summary"]["lines"],
+                "code_contradictions": len(
+                    (r.get("agreement") or {}).get("code_contradictions") or []
+                ),
+            }
+            for r in reversed(runs)
+        ],
+        "latest_offline": runs[-1]["summary"] if runs else None,
+        "calibration": {
+            "threshold": MIN_AGREEMENT,
+            "status": "not run" if not calibrations else "run",
+            "split": {
+                "calibration": list(split("calibration")),
+                "validation": list(split("validation")),
+            },
+            "runs": [
+                {
+                    "file": r["file"],
+                    "side": r.get("split"),
+                    "ran_at": r.get("ran_at"),
+                    "judge": (r.get("agreement") or {}).get("judge"),
+                }
+                for r in reversed(calibrations)
+            ],
+        },
+        "blind_validation": {
+            "status": "done" if (BLIND / "result.json").is_file() else "packet ready, not reviewed",
+            "labels": 30,
+            "note": "A second person grades 30 labels without the answer key (about two hours). "
+            "It tests the golden labels; it is never shown to a judge.",
+        },
+        "online": online_summary(online),
+    }
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+__all__ = [
+    "ALWAYS",
+    "HHHJudgeJob",
+    "LiveCapture",
+    "OnlineHHH",
+    "answers_of",
+    "calibrate",
+    "dashboard",
+    "evaluate",
+    "from_run_record",
+    "judge_context_from_golden",
+    "judge_context_from_repo",
+    "load_runs",
+    "online_summary",
+    "records_for",
+    "run",
+    "save",
+    "selected",
+]

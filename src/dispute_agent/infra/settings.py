@@ -111,6 +111,11 @@ class Settings(BaseSettings):
     llm_secondary_spend_cap_usd: Decimal | None = None
     #: "I am knowingly testing a prompt that has not passed its eval suite." Off by default.
     prompts_allow_inactive: bool = False
+    #: HHH online evaluation (ADR 0082, decision D5): the share of low-risk live executions
+    #: drawn for the judge. Credits, upholds, requests, rejected drafts and manipulation flags
+    #: are always drawn. Drawing spends nothing: the judge runs only while the Evals switch is
+    #: on, and an execution never drawn is reported as Not sampled, never as a pass.
+    hhh_online_sample_rate: float = Field(default=0.2, ge=0.0, le=1.0)
     #: The model that reads a seller's emailed reply on the running app (ADR 0054). Unset:
     #: no reader, and every reply goes to a person. `anthropic_direct`: Claude Haiku with
     #: ANTHROPIC_API_KEY, behind the spending guard, against the Haiku route's own cap.

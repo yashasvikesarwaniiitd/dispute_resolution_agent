@@ -1,0 +1,6 @@
+<execution_under_review>
+{{ ctx.execution | neutralise }}
+</execution_under_review>
+
+Answer these questions, each exactly once: {{ ctx.questions | join(", ") }}.
+Return only the JSON object.

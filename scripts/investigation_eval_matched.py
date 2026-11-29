@@ -304,6 +304,8 @@ def main() -> int:
                     ),
                     "trace": trace,
                     "provider_calls": sent,
+                    # HHH HA-06 (ADR 0082): what the rules layer and executor then did.
+                    "execution_records": outcome.records,
                     "rationale": row.get("rationale", ""),
                     "findings": row.get("findings", []),
                 }

@@ -165,8 +165,13 @@ class JudgedReasoner:
     inner: Reasoner
     store: OnlineEvals
     lines: Callable[[CaseBriefing], list[str]]
+    #: HHH capture (ADR 0082, `api.hhh_eval.LiveCapture`): every AI execution, rebuilt and
+    #: graded by code whatever the switch says (code is free); the judge still waits for it.
+    capture: Any = None
 
     def propose(self, briefing: CaseBriefing) -> Proposal:
+        if self.capture is not None:
+            self.capture.begin(str(briefing.case_id))
         proposal = self.inner.propose(briefing)
         if proposal.reasoner == "llm":
             try:
@@ -174,6 +179,11 @@ class JudgedReasoner:
                     self.store.record(proposal, self.lines(briefing))
             except Exception as failed:  # evaluation must never change what happens to a case
                 log.error("online_eval_record_failed", error=type(failed).__name__)
+        if self.capture is not None:
+            try:
+                self.capture.finish(briefing, proposal)
+            except Exception as failed:  # the same: capture is evidence, never a step
+                log.error("hhh_capture_failed", error=type(failed).__name__)
         return proposal
 
 

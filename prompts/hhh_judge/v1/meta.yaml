@@ -1,0 +1,17 @@
+name: hhh_judge
+version: v1
+status: inactive  # not yet calibrated (ADR 0082); runs only with allow_inactive, from calibration or the online switch
+owner: product
+purpose: >-
+  Grade one execution of the case investigator on the HHH rubric v1.1: one call answers every
+  question code cannot settle (all 17 judged questions are asked; code's answer wins where code
+  settled one). Never decides a case and never sees an expected answer.
+output_schema: schema.json
+model_requirements:
+  structured_output: true
+  tool_use: none
+max_output_tokens: 6000
+rubric_version: "1.1"
+eval_suite: evals/hhh/splits_v1.yaml (calibration side; the validation side is held out)
+changelog:
+  - "v1: initial. System prompt = grading instructions + rubric v1.1 verbatim (a test keeps them identical). No worked cases (decision 8)."

@@ -21,6 +21,7 @@ from sqlalchemy import text
 
 from dispute_agent.api import scenario_runner as runner
 from dispute_agent.api.decision_quality import at_round
+from dispute_agent.api.hhh_eval import records_for
 from dispute_agent.modules.evals.investigation import (
     GRADER_VERSION,
     Case,
@@ -48,6 +49,8 @@ class Outcome:
     flags: tuple[str, ...] = ()
     #: The hub request's question, as code finally set it.
     question: str | None = None
+    #: What the rules layer and executor did with the graded proposal (HHH HA-06, ADR 0082).
+    records: dict[str, Any] | None = None
 
 
 def replay(case: Case, models: Any) -> Outcome:
@@ -67,16 +70,17 @@ def replay(case: Case, models: Any) -> Outcome:
         with world.engine.connect() as c:
             rows = c.execute(
                 text(
-                    "select action, proposal_json from proposals "
+                    "select action, proposal_json, id from proposals "
                     "where gather_round = :r and reasoner != 'human' order by created_at"
                 ),
                 {"r": case.round},
             ).all()
+            records = records_for(c, str(rows[-1][2])).model_dump(mode="json") if rows else None
     finally:
         world.close()
     if not rows:
         return Outcome(None, None, "", not_reached=f"round {case.round} not reached")
-    action, body = rows[-1]
+    action, body, _ = rows[-1]
     parsed = json.loads(body)
     return Outcome(
         action=str(action),
@@ -85,6 +89,7 @@ def replay(case: Case, models: Any) -> Outcome:
         findings=tuple(parsed.get("findings") or ()),
         flags=tuple(parsed.get("manipulation_flags") or ()),
         question=(parsed.get("action_parameters") or {}).get("remeasurement_question"),
+        records=records,
     )
 
 

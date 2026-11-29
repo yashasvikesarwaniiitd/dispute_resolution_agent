@@ -41,6 +41,8 @@ if TYPE_CHECKING:
 NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 #: "v7" or a minor revision "v7.1" (ADR 0077): one dot between digits, never "..", never a "/".
 VERSION = re.compile(r"^v[0-9]{1,4}(\.[0-9]{1,2})?$")
+#: Optional template rendered into the system prompt: trusted context shared by every call.
+SYSTEM_CONTEXT = "system_context.md.j2"
 
 
 @dataclass
@@ -76,6 +78,10 @@ class FilePromptRegistry:
         env = make_environment(folder)
         try:
             user = env.get_template("user.md.j2").render(**_attach_untrusted(variables, untrusted))
+            # Optional: trusted context that is the same on every call (e.g. the HHH judge's
+            # rubric context) joins the system prompt, so the provider caches it with it.
+            if (folder / SYSTEM_CONTEXT).is_file():
+                system += "\n" + env.get_template(SYSTEM_CONTEXT).render(**variables)
         except UndefinedError as missing:
             raise DomainValidationError(
                 f"prompt {name}/{version} needs a value the briefing does not have: {missing}"
@@ -87,8 +93,8 @@ class FilePromptRegistry:
         return RenderedPrompt(
             name=name,
             version=version,
-            # The system prompt is static, so its hash identifies the instructions exactly;
-            # per-case data is in the user message and deliberately not part of this hash.
+            # The system prompt is static (or static per context), so its hash identifies the
+            # instructions exactly; per-case data is in the user message, outside this hash.
             hash=payload_hash(system),
             messages=(
                 ChatMessage(role="system", content=system),

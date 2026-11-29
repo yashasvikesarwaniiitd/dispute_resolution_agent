@@ -22,8 +22,11 @@ ALLOWED = {
     # reuses Decision Quality's round-by-round replay. Neither is on the agent's path.
     SRC / "modules" / "evals" / "investigation.py",
     SRC / "api" / "investigation_eval.py",
+    # HHH evaluation (ADR 0082): the golden dataset's loader. Only calibration, offline runs and
+    # the Evals screen reach it through this module; the judge is given `judge_view` only.
+    SRC / "modules" / "evals" / "hhh" / "golden.py",
 }
-NAMES = ("decision_quality", "golden_v1", "cases_v1", "generated_manifest")
+NAMES = ("decision_quality", "golden_v1", "cases_v1", "generated_manifest", "hhh_golden")
 
 
 def test_only_the_grader_and_the_replay_mention_the_answer_key() -> None:

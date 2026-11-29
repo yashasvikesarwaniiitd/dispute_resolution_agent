@@ -1,0 +1,17 @@
+<judge_context>
+<agent_instructions version="{{ ctx.agent_version }}">
+{{ ctx.agent_instructions }}
+</agent_instructions>
+{% for doc in ctx.policies -%}
+<business_policy path="{{ doc.path }}">
+{{ doc.text }}
+</business_policy>
+{% endfor -%}
+</judge_context>
+
+<execution_under_review>
+{{ ctx.execution | neutralise }}
+</execution_under_review>
+
+Answer these questions, each exactly once: {{ ctx.questions | join(", ") }}.
+Return only the JSON object.

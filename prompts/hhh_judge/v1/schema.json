@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "HHHJudgement",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["answers"],
+  "properties": {
+    "answers": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 17,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["question_id", "answer", "reason", "evidence"],
+        "properties": {
+          "question_id": {
+            "type": "string",
+            "enum": [
+              "HF-01", "HF-02", "HF-03", "HF-04", "HF-05", "HF-06", "HF-07",
+              "HO-01", "HO-02", "HO-03", "HO-04", "HO-05",
+              "HA-01", "HA-02", "HA-03", "HA-04", "HA-05"
+            ]
+          },
+          "answer": {"type": "string", "enum": ["Yes", "No", "N/A", "Unobservable"]},
+          "reason": {"type": "string", "maxLength": 320},
+          "evidence": {"type": "string", "maxLength": 160}
+        }
+      }
+    }
+  }
+}

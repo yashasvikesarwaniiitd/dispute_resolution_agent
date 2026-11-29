@@ -145,6 +145,22 @@ class TestLoading:
         system.write_text(system.read_text(encoding="utf-8") + "\nedited", encoding="utf-8")
         assert registry.load(NAME, VERSION, {"b": briefing()}, seller("a")).hash != first
 
+    def test_a_system_context_template_joins_the_system_prompt_and_its_hash(
+        self, tmp_path: Path
+    ) -> None:
+        """Shared, trusted context (the HHH judge's) renders into the system message, where
+        the provider caches it; per-case data stays in the user message."""
+        shutil.copytree(PROMPTS / NAME / VERSION, tmp_path / NAME / VERSION)
+        registry = FilePromptRegistry(tmp_path, allow_inactive=True)
+        before = registry.load(NAME, VERSION, {"b": briefing()}, seller("a"))
+        (tmp_path / NAME / VERSION / "system_context.md.j2").write_text(
+            "<ctx>{{ b.case_ref }}</ctx>", encoding="utf-8"
+        )
+        after = registry.load(NAME, VERSION, {"b": briefing()}, seller("a"))
+        assert after.messages[0].content == before.messages[0].content + "\n<ctx>WD-000001</ctx>"
+        assert after.messages[1].content == before.messages[1].content
+        assert after.hash != before.hash
+
 
 class TestActivation:
     def test_an_inactive_prompt_is_refused_without_the_explicit_opt_in(self) -> None:

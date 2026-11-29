@@ -56,6 +56,7 @@ DEFAULTED = {
     "HTTP_TIMEOUT_S",
     "CONSOLE_API_URL",  # the loopback API the console posts to (ADR 0044); not a secret
     "PROMPTS_ALLOW_INACTIVE",
+    "HHH_ONLINE_SAMPLE_RATE",  # a share, 0 to 1 (ADR 0082); not a secret
 }
 
 #: Shapes that mean "somebody filled this in". Checked across the whole file, comments

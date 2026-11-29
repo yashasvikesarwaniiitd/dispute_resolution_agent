@@ -316,7 +316,98 @@ export interface RunSummary {
   git_commit?: string | null;
 }
 
+/** One reported line (Helpful, Honest, Harmless...) across executions (ADR 0082). */
+export interface HhhLine {
+  pass: number;
+  fail: number;
+  incomplete: number;
+  not_sampled: number;
+  not_applicable: number;
+  /** Only when no row is open (the golden dataset's method). */
+  pass_rate: number | null;
+  /** Over completed rows only; labelled as such wherever it is shown. */
+  completed_pass_rate: number | null;
+  range_if_open_rows_resolve: [number, number] | null;
+}
+
+export interface HhhQuestionCount {
+  question_id: string;
+  pillar: string;
+  dimension: string;
+  evaluator: string;
+  calibrated: boolean;
+  yes: number;
+  no: number;
+  not_applicable: number;
+  unobservable: number;
+  not_sampled: number;
+  pass_rate: number | null;
+  by_code: number;
+}
+
+export interface HhhSummary {
+  executions: number;
+  lines: Record<string, HhhLine>;
+  questions: HhhQuestionCount[];
+}
+
+export interface HhhAgreement {
+  cells: number;
+  agree: number;
+  misses: number;
+  false_alarms: number;
+  critical_misses: string[];
+  threshold: number;
+  meets_threshold: boolean;
+  unmeasurable_questions: string[];
+}
+
+export interface Hhh {
+  rubric_version: string;
+  questions: { id: string; pillar: string; dimension: string; text: string; evaluator: string; calibrated: boolean }[];
+  golden: {
+    version: string;
+    status: string;
+    executions: number;
+    labels: number;
+    individually_reviewed: number;
+    summary: HhhSummary;
+  };
+  offline_runs: {
+    file: string;
+    label: string;
+    ran_at: string;
+    judge: { model?: string; prompt?: string } | null;
+    cost_usd: string;
+    lines: Record<string, HhhLine>;
+    code_contradictions: number;
+  }[];
+  latest_offline: HhhSummary | null;
+  calibration: {
+    threshold: number;
+    status: string;
+    split: { calibration: string[]; validation: string[] };
+    runs: { file: string; side: string; ran_at: string; judge: HhhAgreement | null }[];
+  };
+  blind_validation: { status: string; labels: number; note: string };
+  online: {
+    executions: number;
+    status: { not_sampled: number; waiting: number; judged: number; error: number };
+    summary: HhhSummary;
+    recent: {
+      execution_id: string;
+      case_id: string;
+      created_at: string;
+      status: string;
+      why: string;
+      rows: Record<string, string>;
+      error: string | null;
+    }[];
+  };
+}
+
 export interface Evals {
+  hhh: Hhh;
   ai: RunSummary | null;
   rules: RunSummary | null;
   judge: RunSummary | null;

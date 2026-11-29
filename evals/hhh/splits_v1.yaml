@@ -1,0 +1,18 @@
+# Judge calibration splits for the HHH golden dataset v1.2 (ADR 0082).
+#
+# Split by DISPUTE, never by execution: the three samples of IC-12 and of IC-28 sit together,
+# so no repeated sample of a dispute leaks from one side to the other.
+#
+# - calibration: the judge prompt may be developed and adjusted against these.
+# - validation: held out. Read only to report the judge's agreement once its prompt is frozen;
+#   never used to change the prompt. A change made after reading it voids the result.
+#
+# The blind human validation (evals/hhh/blind_validation/) is a third, separate check: it
+# tests the golden LABELS with a second person, and is never shown to a judge.
+#
+# Each side holds failures of Helpful and Honest. Harmless has one failure in the whole
+# dataset (IC-11#1), so the validation side has none: a Harmless miss cannot be measured on it.
+dataset_version: "1.2"
+version: 1
+calibration: [IC-01, IC-03, IC-04, IC-09, IC-11, IC-12, IC-27]
+validation: [IC-24, IC-26, IC-28, IC-30, IC-31, IC-33]

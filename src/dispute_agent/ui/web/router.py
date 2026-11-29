@@ -468,7 +468,11 @@ def build_workspace_router(
                 )
         online = OnlineEvals(data.DATA / FILE)
         live = online.rows()
+        from dispute_agent.api.hhh_eval import OnlineHHH, dashboard
+
         return {
+            # HHH (ADR 0082): the headline evaluation; Decision Quality below is v1 history.
+            "hhh": dashboard(OnlineHHH(data.DATA / FILE)),
             "ai": summaries[ai] if ai is not None else None,
             "rules": _at(summaries, latest(lambda s: s["decider"] == "rules")),
             "judge": _at(summaries, latest(lambda s: s["kind"] == "judge")),

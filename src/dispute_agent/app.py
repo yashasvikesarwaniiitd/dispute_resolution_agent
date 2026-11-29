@@ -802,6 +802,7 @@ def _build_runtime(
         image_check=image_check if modules.get("image_check") else {},
         added=database.parent / ADDED_SHIPMENTS,
     )
+    capture = _hhh_capture(registry, settings, database.parent / ONLINE_FILE)
     line = Line(
         pack=WeightDisputePack(),
         policy=policy,
@@ -811,10 +812,19 @@ def _build_runtime(
         sources=lambda: {"evidence": adapters.evidence},
         reasoner=_online_judged(
             _runtime_reasoner(
-                config_dir, settings, clock, ids, adapters, registry, tools, cross_case_on
+                config_dir,
+                settings,
+                clock,
+                ids,
+                adapters,
+                registry,
+                tools,
+                cross_case_on,
+                capture=capture,
             ),
             registry,
             database.parent / ONLINE_FILE,
+            capture,
         )
         if modules.get("reasoning")
         else None,
@@ -856,6 +866,30 @@ def _build_runtime(
                     cap_usd=ONLINE_CAP_USD,
                     log_path=database.parent / JUDGE_LOG,
                 ),
+            )
+        )
+    if capture is not None:
+        from dispute_agent.api.hhh_eval import HHHJudgeJob, records_for
+
+        switch = line.reasoner.store if isinstance(line.reasoner, JudgedReasoner) else None
+
+        def records(proposal_id: str) -> Any:
+            with engine.connect() as conn:
+                return records_for(conn, proposal_id)
+
+        runner.jobs.append(
+            HHHJudgeJob(
+                capture.store,
+                # The same switch as the decision judge: off by default, not offered on screen.
+                is_on=switch.is_on if switch else lambda: False,
+                build_judge=lambda: build_hhh_judge(
+                    settings,
+                    route=registry.adapter_name("model_gateway"),
+                    cap_usd=ONLINE_CAP_USD,
+                    log_path=database.parent / JUDGE_LOG,
+                ),
+                records=records,
+                switch_off=(lambda: switch.set_on(False)) if switch else (lambda: None),
             )
         )
     if modules.get("ticketing") and registry.adapter_name("ticketing") != "disabled":
@@ -991,14 +1025,28 @@ MODEL_CALL_LOG = PROJECT_ROOT / "data" / "model_calls.sqlite3"
 FOUNDRY_AUTH_RECORD = PROJECT_ROOT / "data" / "foundry_auth_record.json"
 
 
-def _online_judged(reasoner: Reasoner, registry: Registry, store: Path) -> Reasoner:
+def _online_judged(
+    reasoner: Reasoner, registry: Registry, store: Path, capture: Any = None
+) -> Reasoner:
     """The AI investigator, recording its decisions for online evaluation (ADR 0066) while the
-    Evals screen's switch is on. The rules reasoner has nothing to judge, so it is left alone."""
+    Evals screen's switch is on, and every execution for HHH evaluation (ADR 0082). The rules
+    reasoner has nothing to judge, so it is left alone."""
     if registry.adapter_name("reasoning") != "llm":
         return reasoner
     from dispute_agent.modules.reasoning.llm.judge import evidence_lines
 
-    return JudgedReasoner(reasoner, OnlineEvals(store), evidence_lines)
+    return JudgedReasoner(reasoner, OnlineEvals(store), evidence_lines, capture=capture)
+
+
+def _hhh_capture(registry: Registry, settings: Settings, store: Path) -> Any:
+    """HHH capture of the live investigator (ADR 0082), or None when the rules decide."""
+    if registry.adapter_name("reasoning") != "llm":
+        return None
+    from dispute_agent.api.hhh_eval import LiveCapture, OnlineHHH
+
+    return LiveCapture(
+        OnlineHHH(store), sample_rate=settings.hhh_online_sample_rate, log=investigation_log()
+    )
 
 
 def _runtime_reasoner(
@@ -1010,8 +1058,11 @@ def _runtime_reasoner(
     registry: Registry,
     tools: Toolbox | None = None,
     cross_case_on: bool = False,
+    *,
+    capture: Any = None,
 ) -> Reasoner:
-    """The configured reasoner; for `llm`, the guarded model route and the AI investigator."""
+    """The configured reasoner; for `llm`, the guarded model route and the AI investigator.
+    `capture` (ADR 0082) watches the guarded gateway's investigator calls and the turn log."""
     if registry.adapter_name("reasoning") != "llm":
         return adapters.reasoner
     from dispute_agent.infra.policy import pattern_call_limit
@@ -1030,8 +1081,16 @@ def _runtime_reasoner(
         ids=ids,
         tracer=adapters.tracer,
     )
+    if capture is not None:
+        gateway = capture.watch(gateway)  # still the guarded gateway inside
     return build_llm_reasoner(
-        gateway, settings=settings, policy=policy, clock=clock, ids=ids, tools=tools
+        gateway,
+        settings=settings,
+        policy=policy,
+        clock=clock,
+        ids=ids,
+        tools=tools,
+        record=capture.turn if capture is not None else None,
     )
 
 
@@ -1412,6 +1471,47 @@ def build_decision_judge(
     )
     registry = FilePromptRegistry(PROMPTS_DIR, allow_inactive=True)
     return DecisionJudge(prompts=registry, gateway=gateway)
+
+
+def build_hhh_judge(
+    settings: Settings,
+    *,
+    route: str,
+    cap_usd: Decimal,
+    log_path: Path,
+    fake_answer: Callable[[ModelRequest], str | dict[str, object]] | None = None,
+    version: str | None = None,
+) -> Any:
+    """The HHH judge (ADR 0082) on `route`, behind the spending guard and `cap_usd`, with its
+    own call log. Built only by the calibration script (--yes-paid and a cap) or the online job
+    while the Evals switch is on; `route="fake"` with `fake_answer` is the free, scripted judge."""
+    from dispute_agent.infra.clock import SystemClock
+    from dispute_agent.infra.ids import UlidIdGenerator
+    from dispute_agent.modules.reasoning.llm.hhh_judge import VERSION, HHHJudge
+    from dispute_agent.modules.reasoning.prompt_registry import FilePromptRegistry
+
+    policy = build_model_policy(DEFAULT_CONFIG_DIR, settings)
+    capped = policy.model_copy(
+        update={
+            "llm_primary": policy.llm_primary.model_copy(update={"spend_cap_usd": cap_usd}),
+            "llm_secondary": policy.llm_secondary.model_copy(update={"spend_cap_usd": cap_usd}),
+        }
+    )
+    gateway = build_model_gateway(
+        route,
+        settings=settings,
+        policy=capped,
+        clock=SystemClock(),
+        ids=UlidIdGenerator(),
+        log_path=log_path,
+        fake_answer=fake_answer,
+    )
+    # allow_inactive: the prompt stays inactive until calibration passes (it is the test).
+    return HHHJudge(
+        prompts=FilePromptRegistry(PROMPTS_DIR, allow_inactive=True),
+        gateway=gateway,
+        version=version or VERSION,
+    )
 
 
 def build_live_models(
