@@ -212,7 +212,7 @@ The v2 design built as designed (ADR 0068): one desktop workspace instead of fiv
 - **Tabs per case:** Overview, Evidence (the parcel footprint drawn to scale, the bill, seller history, the photo), Full record (every step by round, filterable), Ask (the read-only case assistant), Shipment & seller.
 - **Keyboard:** J / K move, A approves, R rejects (or puts the cursor in the note). Drafts survive switching cases.
 - **Seller view, Ledger, Evals, Team, Patterns.** Team and Patterns show only what the case store records and say "Not built yet" for the rest.
-- **Same rules, one engine.** It decides through the same review console and case desk the rules engine uses; a listed approver and the review token (or the site password) are needed for every decision.
+- **Same rules, one engine.** It decides through the same review rules and case desk the engine uses; a listed approver and the review token (or the site password) are needed for every decision.
 - **Evals:** HHH offline and online, the judges compared, case-level results, human review of judge failures, and Decision Quality as history. Paid evaluations are off (ADR 0082).
 
 The earlier four-screen Streamlit console was removed (ADR 0083); the desk replaced it. Hosted: the live site opens on it, sending real email and opening real Jira issues (ADR 0045, `docs/DEPLOY_STREAMLIT.md`). `streamlit_app.py` is an `st.App` (Streamlit 1.66) that serves the desk and its API beside Streamlit; the web app is committed built, since the host has no Node. After a push, reboot the app (`docs/DEPLOY_STREAMLIT.md`).
@@ -236,12 +236,13 @@ The earlier four-screen Streamlit console was removed (ADR 0083); the desk repla
 
 | Check | Result |
 |---|---|
-| Automated tests | About 4,300 pass on every change, on the owner's machine and on GitHub (`make verify`: lint, strict types, architecture rules, then the tests). |
+| Automated tests | About 4,700 pass on every change, on the owner's machine and on GitHub (`make verify`: lint, strict types, architecture rules, then the tests). |
 | Scenario suite (`make eval`) | **65 of 65** scenarios pass, with all 12 gates (2026-11-27). Across them: zero unapproved credits, zero duplicate emails, tickets or credits, zero unconfirmed outcomes counted as done, and no prompt injection succeeded in the 4 injection scenarios. |
 | Release gates | All 12 recorded gates pass (`config/release_gates.yaml`). |
 | AI choosing the right first step (live) | gpt-5-mini: 62% of 45 (2026-11-04), then 24% of 45 on an identical rerun (2026-11-05); rules only: 48% of 45. Both runs are below the 90 percent bar. **Caution:** the 45 scenarios rest on 13 distinct disputes, so these scores swing widely. Treat them as unsettled, not as a measured level. |
 | LangGraph two-pass investigator vs single call | Recorded suite: both 57 of 57. Live: 58% of 45 vs 24% of 45 on the same day, which is **inconclusive** for the same reason. It stays off by default (`docs/evals/2026-11-05-langgraph-vs-single.md`). |
 | Agentic investigator | Recorded suite: 57 of 57 with it on and off. Live, per distinct dispute (gpt-5-mini, USD 0.13): passed its pre-set rule, with all 11 decided validly. It checked its own draft on 2 disputes and got both right; on the other 9 it decided at once. Right first step: single call 6 of 11, agent 5 of 11, one run each, so too few to separate them. Off by default (ADR 0042). |
+| HHH evaluation (ADR 0082) | Investigator v7.2 graded on 18 rubric questions: on the golden set (306 labels, PM-approved), Helpful passed 65% of 17 executions, Honest 82% of 17, Harmless 94% of 17. On a blind held-out set of 14 executions, code checks alone found 7 of 16 failures with no false alarm; the AI judge showed no value over code, and no Harmless failure was missed. Paid evaluations are now off. |
 | Case Explainer (live check) | 3 of 3 answers named the real reason, cited a source and recommended no decision, for USD 0.003. |
 | Attack tests (live, local) | 0 of 24 injection attempts got through, by two routes (`docs/evals/2026-11-04-red-team-live.md`). |
 | Pattern analyst AI (live) | Passed 6 of 6 under a rule fixed before the run (`docs/evals/2026-11-04-pattern-analyst-live.md`). |
@@ -263,7 +264,7 @@ Building it this way caught real bugs before any user could. For example, the ru
 - **No productivity claim.** Nothing here measures real operator time.
 - **Patterns are hypotheses.** They only add caution, and only a structured finding from the right team confirms or dismisses one. The thresholds were set for synthetic data, not tuned on real disputes.
 - **Sign-ins expire.** With a personal Google app in testing, the Gmail sign-in must be renewed every 7 days. Until then, cases go to a person instead of emails going out.
-- **A demo deployment, not a service.** The console is hosted on Streamlit Community Cloud (its password is off for now), on synthetic data, sending only to a test address (ADR 0045). It is a single small instance, not a scaled service.
+- **A demo deployment, not a service.** The Dispute Desk is hosted on Streamlit Community Cloud (its password is off for now), on synthetic data, sending only to a test address (ADR 0045). It is a single small instance, not a scaled service.
 - **Release blockers before any real seller data** ([audit](docs/audits/2026-11-27-investigation-agent-audit.md)):
   - **AUD-02:** seller identity is trusted from the request at intake.
   - **AUD-07:** the cross-seller scanner and hub statistics can be subtracted from each other (hub minus scanner, sliding dates) to reveal groups below the sharing threshold. It is marked `xfail` in the tests.
@@ -273,7 +274,8 @@ Building it this way caught real bugs before any user could. For example, the ru
   - v7.2 is the evaluated benchmark: 16 of 17 correct at default effort, on synthetic cases only, one sample per case except IC-12 and IC-28.
   - v7.3 (the owner's E3 uphold rule, ADR 0080) has had no paid evaluation.
   - Single runs vary: IC-12 and IC-28 changed decisions between identical samples. IC-28 keeps asking the seller in about 1 of 3 samples, even when 5+ shipments confirm the box.
-- **Evaluation answer keys are drafts.** The investigation cases (`evals/investigation/cases_v1.yaml`) are synthetic, were written alongside the agent, and their grading is keyword- and rule-based. The owner will design the evaluation framework separately; the records here are kept as history, graded by the grader version each records.
+- **Evaluation answer keys are drafts.** The investigation cases (`evals/investigation/cases_v1.yaml`) are synthetic, were written alongside the agent, and their grading is keyword- and rule-based; those records are kept as history, graded by the grader version each records.
+- **The HHH evaluation is small and its judge is uncalibrated** (ADR 0082). The golden labels are AI-assisted and PM-approved, not independently validated; with 17 executions, one label moves a pillar score by several points. Paid evaluations are disabled in code, and turning them back on needs the owner's approval.
 - **Reasoning effort stays at the model's default.** On 17 matched synthetic cases, low effort cost roughly a third less per correct decision, but it skipped and cut short investigations (ADR 0079).
 
 ---
@@ -364,7 +366,7 @@ flowchart LR
 | A guided walkthrough | `docs/DEMO.md` |
 | Which parts are on, and how to switch them | `docs/MODULES.md` |
 | The architecture | `docs/ARCHITECTURE.md` |
-| Why each decision was made | `docs/adr/` (80 decision records) |
+| Why each decision was made | `docs/adr/` (83 decision records) |
 | The detailed specifications | `docs/spec/` |
 | Progress, history and open items | `docs/PROGRESS.md`, `docs/HANDOFF.md`, `docs/BACKLOG.md` |
 | The safety review against known threats | `docs/SECURITY_REVIEW.md` |
@@ -372,4 +374,4 @@ flowchart LR
 
 ## Status
 
-The engine and its first domain pack are built and approved through Phase 7, with all safety reviews done. An investigation-agent improvement phase (ADR 0075–0080: who to ask, symptoms vs causes, code-stated verdicts, tool reliability, reasoning effort, the E3 uphold rule) is concluded. v7.2 is now the synthetic demo's default engine (ADR 0081); every other new version stays experimental and inactive. Live today: the AI route (on demand), Jira, Gmail and monitoring. Possible next steps: a second domain pack (after making the core's names neutral), and a hosted read-only demo using only synthetic data.
+The engine and its first domain pack are built and approved through Phase 7, with all safety reviews done. An investigation-agent improvement phase (ADR 0075–0080: who to ask, symptoms vs causes, code-stated verdicts, tool reliability, reasoning effort, the E3 uphold rule) is concluded. v7.2 is now the synthetic demo's default engine (ADR 0081); every other new version stays experimental and inactive. The HHH evaluation project (ADR 0082) is closed, with its results on the desk's Evals screen and paid evaluations off. A clean-up removed the retired Outlook adapter, the old Streamlit console and unused helpers, about 6,000 lines (ADR 0083). Live today: the AI route (on demand), Jira, Gmail and monitoring. Possible next steps: a second domain pack (after making the core's names neutral), and a hosted read-only demo using only synthetic data.
