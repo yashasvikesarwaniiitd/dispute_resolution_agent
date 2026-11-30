@@ -51,12 +51,6 @@ class Row:
             return None
         return self.model_action == self.scenario.expected
 
-    @property
-    def baseline_as_catalogued(self) -> bool | None:
-        if self.scenario.baseline is None:
-            return None
-        return self.baseline_action == self.scenario.baseline
-
 
 @dataclass
 class Report:

@@ -29,14 +29,6 @@ if TYPE_CHECKING:
     from datetime import datetime
     from pathlib import Path
 
-#: Status codes as the form offers them, in the screens' words.
-STATUS_CHOICES = {
-    "Delivered": "DELIVERED",
-    "Returned to origin": "RTO",
-    "Lost": "LOST",
-    "Cancelled": "CANCELLED",
-}
-
 
 def rupees(paise: int) -> str:
     return render_fact(Money.from_paise(paise))
@@ -122,4 +114,4 @@ def save(
     return built.shipment.ref
 
 
-__all__ = ["STATUS_CHOICES", "Preview", "preview", "rupees", "save"]
+__all__ = ["Preview", "preview", "rupees", "save"]

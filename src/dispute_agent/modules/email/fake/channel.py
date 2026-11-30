@@ -234,9 +234,6 @@ class FakeMessageChannel:
         """
         return len([s for s in self._all if s.folder == "sentitems"])
 
-    def send_attempts(self) -> int:
-        return self._send_calls
-
     # -- helpers ----------------------------------------------------------------------------
 
     def _check_module(self) -> None:

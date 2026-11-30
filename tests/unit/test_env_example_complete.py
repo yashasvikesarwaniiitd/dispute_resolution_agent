@@ -41,8 +41,6 @@ ENTRIES: dict[str, str] = {
 #: is here because the default is the right answer for everyone, not because it is harmless
 #: to publish a real one.
 DEFAULTED = {
-    "GRAPH_AUTHORITY",  # the consumers authority; identical for every personal account
-    "GRAPH_TOKEN_CACHE_PATH",  # a path under the git-ignored data/ folder
     "GMAIL_TOKEN_CACHE_PATH",  # the same, for the Gmail adapter (ADR 0038)
     "REASONING_ENGINE",  # agent (default, ADR 0059), single or graph (ADR 0041)
     "SELLER_CATALOGUE",  # full (default) or approved: the frozen regression set (ADR 0072)
@@ -130,7 +128,7 @@ class TestNoValueLooksLikeASecret:
         """Belt and braces. Whatever the allow-list above says, nothing whose name contains
         `token`, `key`, `secret` or `password` may carry a value.
 
-        `_PATH` is excluded, and only `_PATH`: `GRAPH_TOKEN_CACHE_PATH` names a *file*, and
+        `_PATH` is excluded, and only `_PATH`: `GMAIL_TOKEN_CACHE_PATH` names a *file*, and
         the file is the secret rather than its location. That is not a loophole to widen -
         the protection for the file itself is the next test, which checks it sits somewhere
         git cannot see.
@@ -142,10 +140,10 @@ class TestNoValueLooksLikeASecret:
                 assert value == "", f"{name} carries a value"
 
     def test_the_token_cache_lives_somewhere_git_ignores(self) -> None:
-        """The MSAL cache holds a refresh token. Encrypting it at rest (ADR 0023) is no help
-        at all if the file is also committed, so the directory has to be ignored - and that
-        has to be checked rather than remembered."""
-        cache = ENTRIES["GRAPH_TOKEN_CACHE_PATH"]
+        """The Gmail token cache holds a refresh token. Encrypting it at rest (ADR 0038) is no
+        help at all if the file is also committed, so the directory has to be ignored - and
+        that has to be checked rather than remembered."""
+        cache = ENTRIES["GMAIL_TOKEN_CACHE_PATH"]
         assert cache, "the cache path must have a default; an unset one lands in the cwd"
         ignored = (ROOT / ".gitignore").read_text(encoding="utf-8").split()
         folder = cache.split("/")[0]
@@ -175,7 +173,7 @@ class TestTheSetupGuideStaysHonest:
     GUIDE = (ROOT / "docs" / "SETUP_CHANNELS.md").read_text(encoding="utf-8")
 
     def test_it_names_what_the_owner_must_create(self) -> None:
-        for needed in ("Entra", "Jira", "API token", "TEST_SELLER_EMAIL"):
+        for needed in ("OAuth client", "Jira", "API token", "TEST_SELLER_EMAIL"):
             assert needed in self.GUIDE
 
     @pytest.mark.parametrize("pattern", CREDENTIAL_SHAPES[:3])
@@ -186,8 +184,9 @@ class TestTheSetupGuideStaysHonest:
     def test_it_names_every_variable_the_owner_has_to_fill_in(self) -> None:
         """So following the guide leaves no blank behind."""
         owner_fills = {
-            "GRAPH_CLIENT_ID",
-            "GRAPH_MAILBOX",
+            "GMAIL_CLIENT_ID",
+            "GMAIL_CLIENT_SECRET",
+            "GMAIL_MAILBOX",
             "JIRA_BASE_URL",
             "JIRA_EMAIL",
             "JIRA_API_TOKEN",

@@ -99,9 +99,5 @@ class CreditWritePort:
             "credits_for_shipment_reason": 1,
         }
 
-    @staticmethod
-    def receipt_from(external_ref: str) -> TransactionRef:
-        return TransactionRef(transaction_id=external_ref)
-
 
 __all__ = ["CreditSnapshot", "CreditWritePort"]

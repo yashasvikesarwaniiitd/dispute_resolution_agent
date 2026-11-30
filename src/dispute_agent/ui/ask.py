@@ -78,7 +78,7 @@ def sources(tools_used: Sequence[str]) -> list[str]:
 def unavailable() -> str | None:
     """Why the assistant cannot answer on this site, or None when it can."""
     if st.session_state.get(EXPLAIN) is None:
-        return "This console was started without it (use make run-console)."
+        return "This site was started without it."
     if importlib.util.find_spec("claude_agent_sdk") is None:
         return "Its library is not installed on this site."
     settings = Settings()

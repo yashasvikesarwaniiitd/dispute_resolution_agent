@@ -27,12 +27,7 @@ modules:
   tracing:       {enabled: true,  adapter: noop}
   email:
     enabled: true
-    adapter: outlook_graph
-    settings:
-      poll_interval_s: 60
-      max_concurrency: 2                          # Graph allows 4 concurrent requests per mailbox
-      extended_property_guid: "<fixed GUID, generated once and committed>"
-      trusted_authserv_id: null                    # optional; set from a test message (integrations.md 1.5); Outlook.com format is undocumented
+    adapter: gmail_api                            # the Outlook adapter's Graph settings went with it (ADR 0083)
   ticketing:
     enabled: true
     adapter: jira_cloud
@@ -59,7 +54,7 @@ modules:
 | `reasoning` | `rules_only`, `llm` | `model_gateway` when `llm` | |
 | `input_screen` | `rules_based`, `foundry_guardrails` | `model_gateway` with a Foundry primary when `foundry_guardrails` | |
 | `tracing` | `noop`, `otel_foundry`, `langfuse` | — | `otel_foundry` is `preview: true` (never required by `make verify`); `langfuse` (ADR 0057) wires the no-op tracer when its keys are missing |
-| `email` | `fake`, `outlook_graph`, `gmail_api` | — | settings in `integrations.md` section 1; `gmail_api` added by ADR 0038 (owner-approved spec change) |
+| `email` | `fake`, `gmail_api` | — | settings in `integrations.md` section 1; `gmail_api` added by ADR 0038 (owner-approved spec change); `outlook_graph` removed by ADR 0083 |
 | `ticketing` | `fake`, `jira_cloud` | — | settings in `integrations.md` section 2 |
 | `ledger` | `simulated` | `approvals` | |
 | `approvals` | `store_backed` | — | |
@@ -67,7 +62,7 @@ modules:
 | `image_check` | `foundry_vision`, `recorded` | — | ADR 0049 (owner-approved spec change): describes a parcel photo after a person returns a photo case; `foundry_vision` builds its own guarded `foundry_openai` gateway, `recorded` replays saved answers offline. Off: no image check runs |
 | `evals` | `default` | — | |
 
-Start-up validation (refuses to start, naming the modules): unknown module or adapter; a missing dependency (for example `ledger` on without `approvals`); `reasoning: llm` with `model_gateway` off; `secondary_adapter` not `anthropic_direct` or equal to `adapter`; an adapter marked `preview: true` while `APP_ENV=ci`; a real adapter (`outlook_graph`, `jira_cloud`, `foundry_*`, `anthropic_direct`) whose environment variables are missing. (`outlook_graph` with no cached refresh token starts, but reports `reauth_required` and escalates sends until `make email-login`.) A disabled module is wired to its `Disabled` adapter (I6), except `cross_case` (Null).
+Start-up validation (refuses to start, naming the modules): unknown module or adapter; a missing dependency (for example `ledger` on without `approvals`); `reasoning: llm` with `model_gateway` off; `secondary_adapter` not `anthropic_direct` or equal to `adapter`; an adapter marked `preview: true` while `APP_ENV=ci`; a real adapter (`gmail_api`, `jira_cloud`, `foundry_*`, `anthropic_direct`) whose environment variables are missing. (`gmail_api` with no cached refresh token starts, but reports `reauth_required` and escalates sends until `make gmail-login`.) A disabled module is wired to its `Disabled` adapter (I6), except `cross_case` (Null).
 
 ## 3. `config/policy.yaml`
 
@@ -206,10 +201,6 @@ gates:
 | `LLM_PRIMARY_SPEND_CAP_USD` | no | optional | policy |
 | `AZURE_CREDIT_EXPIRES_ON` | no | Foundry primary | policy (M04) |
 | `LLM_ALLOW_PAID_USAGE` | no | optional (default false) | policy (M04) |
-| `GRAPH_CLIENT_ID` | no | `outlook_graph` | email adapter (public client, no secret; D36) |
-| `GRAPH_AUTHORITY` | no | `outlook_graph` (default `https://login.microsoftonline.com/consumers/`) | email adapter |
-| `GRAPH_TOKEN_CACHE_PATH` | no (the **file** is a secret: encrypted, git-ignored) | `outlook_graph` (default `data/msal_cache.bin`) | email adapter |
-| `GRAPH_MAILBOX` | no | `outlook_graph` | the one mailbox the app sends from and reads |
 | `GMAIL_CLIENT_ID` | no | `gmail_api` | Google OAuth desktop client (ADR 0038) |
 | `GMAIL_CLIENT_SECRET` | treated as one (Google says a desktop client's is not confidential) | `gmail_api` | Google OAuth desktop client |
 | `GMAIL_TOKEN_CACHE_PATH` | no (the **file** is a secret: encrypted, git-ignored) | `gmail_api` (default `data/gmail_token.bin`) | email adapter |

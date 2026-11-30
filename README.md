@@ -193,7 +193,7 @@ Each tool was picked for a job, and the safety rules apply to all of them.
 |---|---|---|---|
 | **Custom loop** (the engine) | Runs every case over days: state machine, policy rules, action gate | The decision-maker. The AI investigates and proposes; code decides. Kept custom on purpose: no framework is allowed to call write tools on the model's behalf. | Fifteen invariants, each with tests that try to break them |
 | **Custom agent loop** (the agentic investigator) | Works one case in steps (`REASONING_ENGINE=agent`) | Instead of answering once, the AI picks its own lookups: open a piece of evidence in full, read a policy rule, check its draft. Then it decides. Like an analyst who pulls the file before signing off. | Read-only tools only (evidence already gathered, local policy index). At most 4 steps, the case's usual call cap, every call through the guarded gateway. Its decision faces the same checks and policy as before. The v3 comparison baseline and fallback (ADR 0042); the default is the investigator v7.2 (`REASONING_ENGINE=investigator`, ADR 0081) |
-| **Claude Agent SDK** | The **Case Explainer**: "Ask about this shipment" on the Review screen, and `make explain` | A reviewer asks *"why did this case go to a person?"* and an assistant reads the case history and answers, citing its sources. | Four read-only tools. The database is opened read-only, so SQLite itself refuses writes. No built-in tools; anything else is denied; Haiku only; capped spend (ADR 0039) |
+| **Claude Agent SDK** | The **Case Explainer**: the Ask tab of a case on the Dispute Desk, and `make explain` | A reviewer asks *"why did this case go to a person?"* and an assistant reads the case history and answers, citing its sources. | Four read-only tools. The database is opened read-only, so SQLite itself refuses writes. No built-in tools; anything else is denied; Haiku only; capped spend (ADR 0039) |
 | **LlamaIndex** | **Policy lookup** for the Explainer | Finds the exact rule or decision record behind an answer, so "R16" becomes a sentence a new reviewer understands. | Local keyword search (BM25): no AI, no cost, no network; project documents only (ADR 0040) |
 | **LangGraph** | An experimental **two-pass investigator** (`REASONING_ENGINE=graph`) | Asks the AI twice. If the two answers disagree, the more cautious one wins and a person decides. A model that disagrees with itself shouldn't decide. | Still only proposes. Every AI call goes through the guarded gateway. Never less cautious than either pass (property-tested). Off by default (ADR 0041) |
 | **Claude Code** | How the whole product was built | Design, code, tests, reviews and documentation | – |
@@ -204,23 +204,7 @@ Each tool was picked for a job, and the safety rules apply to all of them.
 
 ---
 
-## The operations console
-
-Four working screens over the running system (`make run-console`, beside `make run-api`), styled to the Dispute Desk v2 design (ADR 0044), and Evals on the far right of the bar (ADR 0066):
-
-| Screen | Who | What it does |
-|---|---|---|
-| **Raise a ticket** | Seller | Shows the seller's shipments and bills, raises a dispute through the same route as the dispute form, and tracks their tickets. |
-| **Agent steps** | Anyone | Opens with where the case is and what happens next, and a five-phase progress bar. Then the case round by round, each step saying who did it (code, AI, rules, a person, the seller, the hub) in one line: the evidence found and missing, code's recalculation, the AI's proposal, policy's verdict, approvals, actions and the read-back that proved them. Details and reasoning fold away. It refreshes live while the case is open. |
-| **Review** | The human in the loop | Shows the AI's recommendation beside exactly what will happen on approval, with every number's source. Approve or reject. For cases handed to a person: take over, return to the agent with a note, or confirm a seller's withdrawal (ADR 0046). |
-| **Ledger** | Finance | Lists a seller's charges and credits. Each credit is traced to its case, who approved it, and whether it was proved by reading it back. |
-| **Evals** | The owner | Decision Quality only. Offline: the stored runs on the 18 approved decision points (the AI, the rules baseline, and the judge against the owner's labels). Online: a switch that has the calibrated judge check each new AI decision on a live case, capped at USD 0.50; off, nothing is judged or spent. The judge's answer never changes a case. |
-
-Apart from the Evals switch, the console writes nothing of its own. A ticket goes through the API and a decision through the review console's own rules, and the AI's words are always shown as plain text.
-
-It can also be **hosted live** on Streamlit Community Cloud, sending real email and opening real Jira issues (ADR 0045, `docs/DEPLOY_STREAMLIT.md`). It is built to sit behind one password; the password is switched off for now, and that file says how to switch it back on.
-
-### Dispute Desk: the web workspace (new)
+## The Dispute Desk: the web workspace
 
 The v2 design built as designed (ADR 0068): one desktop workspace instead of five screens. `make web` builds it; `make run-web` then runs the dispute service with it at http://127.0.0.1:8000/desk/ (instead of `make run-api`, never beside it).
 
@@ -228,9 +212,10 @@ The v2 design built as designed (ADR 0068): one desktop workspace instead of fiv
 - **Tabs per case:** Overview, Evidence (the parcel footprint drawn to scale, the bill, seller history, the photo), Full record (every step by round, filterable), Ask (the read-only case assistant), Shipment & seller.
 - **Keyboard:** J / K move, A approves, R rejects (or puts the cursor in the note). Drafts survive switching cases.
 - **Seller view, Ledger, Evals, Team, Patterns.** Team and Patterns show only what the case store records and say "Not built yet" for the rest.
-- **Same rules, one engine.** It reads the console's own view models and decides through the same review console and case desk; a listed approver and the review token (or the site password) are needed for every decision.
+- **Same rules, one engine.** It decides through the same review console and case desk the rules engine uses; a listed approver and the review token (or the site password) are needed for every decision.
+- **Evals:** HHH offline and online, the judges compared, case-level results, human review of judge failures, and Decision Quality as history. Paid evaluations are off (ADR 0082).
 
-Hosted: the live site opens on it. `streamlit_app.py` is an `st.App` (Streamlit 1.66) that serves the desk and its API beside Streamlit; the web app is committed built, since the host has no Node. After a push, reboot the app (`docs/DEPLOY_STREAMLIT.md`).
+The earlier four-screen Streamlit console was removed (ADR 0083); the desk replaced it. Hosted: the live site opens on it, sending real email and opening real Jira issues (ADR 0045, `docs/DEPLOY_STREAMLIT.md`). `streamlit_app.py` is an `st.App` (Streamlit 1.66) that serves the desk and its API beside Streamlit; the web app is committed built, since the host has no Node. After a push, reboot the app (`docs/DEPLOY_STREAMLIT.md`).
 
 ---
 
@@ -241,7 +226,7 @@ Hosted: the live site opens on it. `streamlit_app.py` is an `st.App` (Streamlit 
 | Disputes, customers, charges | **Synthetic.** Generated from a fixed seed, so every run is identical. |
 | Ledger (where credits are posted) | **Simulated**, as an independent store that can fail in realistic ways. |
 | Jira | **Real**: tested live against the owner's test project. A stand-in is used by default. |
-| Email | **Real Gmail**: tested live through the owner's test Gmail, sending only to the owner's own test address. A stand-in is used by default. An Outlook connector is also built, not yet live. |
+| Email | **Real Gmail**: tested live through the owner's test Gmail, sending only to the owner's own test address. A stand-in is used by default. |
 | AI | **Real** on the hosted demo: Claude Haiku decides the next step, capped (ADR 0059). Off by default locally. Microsoft Foundry for the live evaluation scripts and the photo check. The Case Explainer uses Claude Haiku directly, read-only. |
 | Monitoring | Traces reach Azure Application Insights with **no message content**. |
 
@@ -301,8 +286,6 @@ make verify         # every check and test
 make eval           # the 65 scenarios, the gates, and a report in data/eval/
 make demo ARGS="--offline calc_error_wrong_slab"   # one dispute end to end, printed as a timeline
 make run-api        # the web API and the background runner (offline: stand-ins, synthetic data)
-make run-approvals  # the review console, where a person approves credits and messages
-make run-console    # the four-screen operations console (seller, agent steps, review, ledger)
 make web            # build the Dispute Desk web workspace (needs Node.js)
 make run-web        # the service plus the web workspace at /desk/ (instead of run-api)
 make explain ARGS="<case_id> <question>"   # ask the read-only Case Explainer (Haiku; a fraction of a cent)

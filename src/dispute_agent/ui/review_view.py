@@ -11,17 +11,15 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from dispute_agent.ui.labels import MESSAGE, RULE, handed_over, reason, words
-from dispute_agent.ui.theme import escape, pairs, recorded
+from dispute_agent.ui.labels import MESSAGE, RULE, words
+from dispute_agent.ui.theme import escape, recorded
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from dispute_agent.kernel.domain.enums import ReviewCode
     from dispute_agent.modules.approvals.streamlit_ui.console import PendingItem
     from dispute_agent.ui.trail import Recommendation
 
-TEST_ADDRESS = "(the test seller address)"
 B3_PROVED = "B3: one definite error proved by code:"
 
 
@@ -99,66 +97,6 @@ def recommends(rec: Recommendation | None, names: dict[str, str] | None = None) 
     )
 
 
-def if_approve_credit(
-    item: PendingItem,
-    *,
-    proposer: str,
-    duplicate: str | None,
-    already: str,
-    remeasured: str | None = None,
-    equation: Sequence[tuple[str, str]] | None = None,
-) -> str:
-    """The right half for a credit: the exact amount, how code set it, and its figures.
-
-    `equation` is code's terms for the amount (design v2, "What you are approving"), given
-    only when they reconcile to it; without it the amount stands alone.
-
-    `remeasured` is the charge on the hub's re-measurement, for a remeasurement credit. Its
-    figures then name the first recalculation for what it is, and leave out its overcharge:
-    "Overcharge ₹0.00" under "A credit of ₹76.00" read as a contradiction (live QA,
-    2026-11-23).
-    """
-    reason_words = words(item.credit_reason or "")
-    if duplicate is not None:
-        how = "the second debit of the same weight charge, less anything already credited on this shipment"
-        rows: list[tuple[str, str]] = [
-            ("Duplicate debit", duplicate),
-            ("Already credited on this shipment", already),
-        ]
-        tail = '<p class="caption">The weight charge itself was correct:</p>'
-    else:
-        how = "the charge, less the lowest proven correct charge, less anything already credited on this shipment"
-        rows = [("Already credited on this shipment", already)]
-        tail = ""
-    figures = [(label.capitalize(), value) for label, value in item.evidence]
-    if remeasured is not None and duplicate is None:
-        rows.append(("Charge on the hub's re-measurement", remeasured))
-        figures = [
-            ("Charge on the hub's first measurement", value)
-            if label.lower() == "recalculated charge"
-            else (label, value)
-            for label, value in figures
-            if label.lower() != "overcharge"
-        ]
-    if equation:
-        amount = _equation_html(equation, f"Credit · {reason_words}", item.credit_amount or "")
-        posted = f"<p>This credit is posted to the ledger for {escape(reason_words)}.</p>"
-    else:
-        amount = f'<p>A credit of</p><p class="figure-lg">{escape(item.credit_amount)}</p>'
-        posted = f"<p>is posted to the ledger for {escape(reason_words)}.</p>"
-    return (
-        "<h3>If you approve</h3>"
-        + amount
-        + posted
-        + f'<p class="muted">Code set the amount: {escape(how)}. The {escape(proposer)} chose to '
-        "propose a credit; it did not choose the amount.</p>"
-        "<h4>Code's figures behind it</h4>"
-        + pairs(rows, numeric=True)
-        + tail
-        + pairs(figures, numeric=True)
-    )
-
-
 def _equation_html(terms: Sequence[tuple[str, str]], label: str, credit: str) -> str:
     """first - second - ... = credit, each term code's figure under its name."""
 
@@ -176,126 +114,10 @@ def _equation_html(terms: Sequence[tuple[str, str]], label: str, credit: str) ->
     )
 
 
-def marked_body(body: str, numbers: Sequence[tuple[str, str]]) -> str:
-    """The stored body, escaped, with each cited number marked and indexed in order."""
-    text = escape(body)
-    marks: dict[str, str] = {}
-    for i, (value, _source) in enumerate(numbers, 1):
-        shown = escape(value)
-        # No digits in the token: a later figure such as "6" matched inside "\x006\x00" and
-        # broke an earlier mark. Private-use characters never appear in a body.
-        token = f"\x00{chr(0xE000 + i)}\x00"
-        if shown in text:
-            text = text.replace(shown, token, 1)
-            marks[token] = f'<span class="num-mark">{shown}</span><sup>{i}</sup>'
-    for token, html in marks.items():
-        text = text.replace(token, html)
-    return text.replace("\r\n", "\n").replace("\n", "&#10;")
-
-
-def if_approve_email(item: PendingItem) -> str:
-    """The right half for an email: the exact recipient, subject and body, and each number's
-    source. Nothing is reworded: this is the text the hash binds (I13)."""
-    rows = "".join(
-        f'<li><span class="idx">{i}</span><span class="mono">{escape(value)}</span>'
-        f"<span>{escape(source)}</span></li>"
-        for i, (value, source) in enumerate(item.numbers, 1)
-    )
-    # No figures: a plain sentence, not a one-item list (the list's first column is a narrow
-    # number badge, and a sentence squeezed into it wraps a letter or two per line).
-    sources = (
-        f'<ol class="sources">{rows}</ol>'
-        if rows
-        else '<p class="muted">This email has no figures.</p>'
-    )
-    return (
-        "<h3>If you approve, this exact email is sent</h3>"
-        f'<dl class="pairs"><dt>To</dt><dd>{escape(item.to)} <span class="muted">{TEST_ADDRESS}</span></dd>'
-        f"<dt>Subject</dt><dd>{escape(item.subject)}</dd></dl>"
-        f'<div class="mail">{marked_body(item.body, item.numbers)}</div>'
-        f"<h4>Every number in it, and where it came from</h4>{sources}"
-    )
-
-
-def person_reason(code: ReviewCode, detail: str) -> str:
-    """Why a case is with a person: the reason in words, a plain sentence, the recorded detail.
-
-    Folded: the At-a-glance strip already says why in one line, so this is the detail behind
-    it, opened on demand rather than repeated at full height.
-    """
-    sentence, _rule = handed_over(code, detail)
-    plain = sentence.partition(": ")[2]
-    plain = f"{plain[0].upper()}{plain[1:]}" if plain else ""
-    return (
-        '<details class="more why-fold"><summary>Why it is with a person: '
-        f"{escape(reason(code))}</summary>"
-        + (f"<p>{escape(plain)}</p>" if plain else "")
-        + (recorded("The detail, exactly as recorded:", detail) if detail else "")
-        + "</details>"
-    )
-
-
-def at_a_glance(
-    *,
-    why: str,
-    why_detail: str,
-    money: Sequence[tuple[str, str]],
-    latest: str,
-    latest_detail: str,
-    proposed: str,
-    proposed_by: str,
-) -> str:
-    """The four things a reviewer needs before anything else, side by side.
-
-    Why the case is here, what the money looks like in code's figures, the latest word from
-    outside (the hub or the seller), and what the agent last proposed. Everything below it
-    on the card is the detail behind one of these.
-    """
-
-    def tile(label: str, main: str, sub: str) -> str:
-        return (
-            f'<div class="glance-tile"><p class="glance-label">{escape(label)}</p>'
-            f'<p class="glance-main">{escape(main)}</p>'
-            + (f'<p class="glance-sub">{escape(sub)}</p>' if sub else "")
-            + "</div>"
-        )
-
-    figures = "".join(
-        f'<div class="glance-fig"><span>{escape(k)}</span><b>{escape(v)}</b></div>'
-        for k, v in money
-    )
-    return (
-        '<section class="glance" aria-label="At a glance">'
-        + tile("Why it is here", why, why_detail)
-        + '<div class="glance-tile"><p class="glance-label">The money, worked out by code</p>'
-        + f'<div class="glance-figs">{figures}</div></div>'
-        + tile("Latest from outside", latest, latest_detail)
-        + tile("The agent proposed", proposed, proposed_by)
-        + "</section>"
-    )
-
-
-def last_proposal(rec: Recommendation | None) -> str:
-    """What the agent (or the rules engine) last proposed, as context for the person."""
-    last = (
-        f"<p><strong>{escape(rec.action)}</strong>, by {escape(rec.by)}</p>"
-        if rec is not None
-        else '<p class="muted">No proposal is recorded.</p>'
-    )
-    return f"<h4>The agent's last proposal</h4>{last}"
-
-
 __all__ = [
-    "TEST_ADDRESS",
     "approve_label",
-    "at_a_glance",
     "finding_words",
-    "if_approve_credit",
-    "if_approve_email",
     "kind_title",
-    "last_proposal",
-    "marked_body",
-    "person_reason",
     "recommends",
     "what",
 ]

@@ -66,14 +66,6 @@ class Settings(BaseSettings):
     azure_tenant_id: str | None = None
     #: ADR 0049: the app registration's id (not a secret) for the live site's Foundry sign-in.
     foundry_client_id: str | None = None
-    graph_client_id: str | None = None
-    graph_mailbox: str | None = None
-    #: The `consumers` authority, because the pilot account is a personal Outlook.com one
-    #: (ADR 0023). A tenant authority here is the usual cause of AADSTS50194.
-    graph_authority: str = "https://login.microsoftonline.com/consumers/"
-    #: The file is a secret even though the path is not: it holds a refresh token, encrypted
-    #: at rest (DPAPI on Windows). It lives under `data/`, which is git-ignored.
-    graph_token_cache_path: str = "data/msal_cache.bin"
     #: Gmail through the Gmail API (ADR 0038): a desktop OAuth client, signed in once by
     #: `make gmail-login`. The cache file holds the refresh token, encrypted at rest.
     gmail_client_id: str | None = None

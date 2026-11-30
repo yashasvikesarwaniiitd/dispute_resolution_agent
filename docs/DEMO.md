@@ -44,21 +44,15 @@ make run-api
 The API runs the whole offline line. Post a dispute to `POST /events`; replies, findings and
 withdrawals go to `POST /inbound`. A background runner fires timers (reminders, decision
 deadlines, approval expiry) every few seconds and recovers in-flight work after a restart.
-Decide approvals in the review console:
+Decide approvals on the Dispute Desk (ADR 0068), which covers every role in one app:
 
 ```bash
-make run-approvals
-```
-
-Or use the operations console (ADR 0044), which covers all four roles in one app:
-
-```bash
+make web                      # once: build the web app (needs Node.js)
 uv run alembic upgrade head   # once: creates data/cases.sqlite3
-make run-api                  # the dispute service and its runner
-make run-console              # seller, agent steps, review, ledger
+make run-web                  # the dispute service, its runner and the desk at /desk/
 ```
 
-Raise a ticket as the seller, watch the agent's steps fill in, then approve or reject it on the Review screen (the review console token). Credits appear on the Ledger screen once the read-back proves them. With your Gmail wired in through `config/modules.local.yaml`, an approved message is a real email to the test seller address.
+Raise a ticket in the Seller view, watch the agent's steps fill in on the case, then approve or reject it on Work (the review console token). Credits appear on the Ledger once the read-back proves them. With your Gmail wired in through `config/modules.local.yaml`, an approved message is a real email to the test seller address.
 
 ## 4. With real accounts (optional)
 

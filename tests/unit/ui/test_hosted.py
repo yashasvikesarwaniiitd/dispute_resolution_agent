@@ -3,7 +3,7 @@
 The hosted console sends real email and opens real Jira issues, so each safeguard is tested
 for the way it must fail: closed. No password configured opens nothing; a wrong one opens
 nothing; a missing account stops the service from starting and names what is missing; the
-Gmail token given as a secret never shows in a repr; and the local console stays on loopback.
+Gmail token given as a secret never shows in a repr; and the local desk stays on loopback.
 """
 
 from __future__ import annotations
@@ -15,7 +15,6 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from pydantic import SecretStr
-from streamlit.testing.v1 import AppTest
 
 from dispute_agent.app import DEFAULT_CONFIG_DIR, _build_gmail, build_application, load_modules_file
 from dispute_agent.infra.settings import Settings
@@ -49,22 +48,6 @@ class TestTheGate:
 
     def test_no_password_configured_opens_nothing(self) -> None:
         assert not opens("anything", None) and not opens("", "")
-
-
-def _hosted() -> None:
-    from dispute_agent.ui.app import main
-
-    main(hosted=True)
-
-
-class TestTheHostedConsole:
-    def test_the_screens_open_without_a_password(self, clean_env: Path) -> None:
-        """The site password is off by the owner's choice (ui/app.py `main`)."""
-        at = AppTest.from_function(_hosted, default_timeout=60).run()
-        assert not at.exception
-        assert not any(t.label == "Site password" for t in at.text_input)
-        assert any(t.value == "Raise a ticket" for t in at.title)
-        assert at.session_state["gate_passed"]  # Review offers the listed approvers
 
 
 class TestSecrets:
@@ -116,11 +99,11 @@ class TestConfiguration:
             build_application(config_dir=DEFAULT_CONFIG_DIR, app_env="test", settings=settings)
         assert "needs the owner's test account" in str(refused.value)
 
-    def test_the_local_console_stays_on_loopback(self) -> None:
+    def test_the_local_desk_stays_on_loopback(self) -> None:
         config = tomllib.loads((ROOT / ".streamlit" / "config.toml").read_text(encoding="utf-8"))
         assert "address" not in config.get("server", {})  # the host decides, hosted
         make = (ROOT / "scripts" / "make.py").read_text(encoding="utf-8")
-        assert '"--server.address", "127.0.0.1"' in make  # locally: loopback only (T09)
+        assert '"--host", "127.0.0.1"' in make  # locally: loopback only (T09)
 
     def test_the_hosted_entry_composes_outside_the_package(self) -> None:
         entry = (ROOT / "streamlit_app.py").read_text(encoding="utf-8")

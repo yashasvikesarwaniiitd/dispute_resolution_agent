@@ -30,7 +30,7 @@ modules:
   input_screen:  {enabled: true,  adapter: rules_based}
   tracing:       {enabled: true,  adapter: noop}
   image_check:   {enabled: false, adapter: recorded}
-  email:         {enabled: false, adapter: outlook_graph}
+  email:         {enabled: false, adapter: gmail_api}
   ticketing:     {enabled: false, adapter: fake}
   ledger:        {enabled: false, adapter: simulated}
   approvals:     {enabled: false, adapter: store_backed}
@@ -66,7 +66,7 @@ class TestHealthz:
         assert response.json()["status"] == "ok"
 
     def test_a_disabled_module_names_its_disabled_adapter(self, client: TestClient) -> None:
-        """The file says outlook_graph; what is wired is the Disabled adapter (I6)."""
+        """The file says gmail_api; what is wired is the Disabled adapter (I6)."""
         rows = modules_by_name(client.get("/healthz").json())
         assert rows["email"] == {"name": "email", "enabled": False, "adapter": "disabled"}
 

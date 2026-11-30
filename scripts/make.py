@@ -101,12 +101,6 @@ def run_web() -> int:
     return uv("uvicorn", "web_app:create", "--factory", "--host", "127.0.0.1")
 
 
-def run_console() -> int:
-    """The operations console (ADR 0044): seller tickets, agent steps, review, ledger.
-    Run beside `make run-api`; it reads the same stores and posts tickets to that service."""
-    return uv("streamlit", "run", "console_app.py", "--server.address", "127.0.0.1")
-
-
 def web() -> int:
     """Build the Dispute Desk web app (ADR 0068) into web/dist: install, type-check, test,
     build. `make run-web` then serves it at http://127.0.0.1:8000/desk/."""
@@ -134,16 +128,6 @@ def gmail_export() -> int:
     return uv("python", "scripts/gmail_export.py")
 
 
-def run_approvals() -> int:
-    """The review queue. A separate process from the API: it is a different audience and a
-    different secret, and running it only when someone is reviewing is the point."""
-    return uv(
-        "streamlit",
-        "run",
-        "src/dispute_agent/modules/approvals/streamlit_ui/app.py",
-    )
-
-
 def explain(*args: str) -> int:
     """Ask the read-only Case Explainer (ADR 0039). Costs a little; Haiku only."""
     return uv("python", "scripts/explain.py", *args)
@@ -152,16 +136,6 @@ def explain(*args: str) -> int:
 def gmail_login() -> int:
     """Sign in to the pilot Gmail in the browser (ADR 0038). Every 7 days in Testing status."""
     return uv("python", "-m", "dispute_agent.modules.email.gmail_api.login")
-
-
-def email_login() -> int:
-    """The once-per-90-days interactive sign-in (ADR 0023, docs/SETUP_CHANNELS.md).
-
-    A separate target rather than something a send does on demand: the device code flow
-    needs a person at a browser, and an unattended run that paused waiting for one would
-    look like a hang.
-    """
-    return uv("python", "-m", "dispute_agent.modules.email.outlook_graph.login")
 
 
 def demo(*args: str) -> int:
@@ -236,11 +210,8 @@ TARGETS = {
     "arch": arch,
     "scenarios": scenarios,
     "run-api": run_api,
-    "email-login": email_login,
     "gmail-login": gmail_login,
     "explain": explain,
-    "run-approvals": run_approvals,
-    "run-console": run_console,
     "web": web,
     "run-web": run_web,
     "gmail-export": gmail_export,

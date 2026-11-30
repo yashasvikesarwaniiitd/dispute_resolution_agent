@@ -1,6 +1,6 @@
 """Gmail through the Gmail API (ADR 0038; developers.google.com/gmail/api).
 
-The same contract as the Outlook adapter (`outlook_graph/channel.py`), with Gmail's shape:
+The same contract as the retired Outlook adapter (removed by ADR 0083), with Gmail's shape:
 
 **Sending.** One call, `users.messages.send` with the RFC 2822 message base64url-encoded in
 `raw`. There is no draft step, so there is no "stuck in Drafts" state to report: a send either

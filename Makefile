@@ -4,7 +4,7 @@
 
 PY := uv run python scripts/make.py
 
-.PHONY: setup verify test test-integration lint typecheck arch scenarios run-api run-approvals email-login gmail-login explain demo eval agents-sync foundry-check foundry-login foundry-spend llm-check try-agent red-team eval-image web run-web
+.PHONY: setup verify test test-integration lint typecheck arch scenarios run-api gmail-login explain demo eval agents-sync foundry-check foundry-login foundry-spend llm-check try-agent red-team eval-image web run-web
 
 setup:
 	$(PY) setup
@@ -33,20 +33,11 @@ scenarios:
 run-api:
 	$(PY) run-api
 
-run-approvals:
-	$(PY) run-approvals
-
-run-console:
-	$(PY) run-console
-
 web:
 	$(PY) web
 
 run-web:
 	$(PY) run-web
-
-email-login:
-	$(PY) email-login
 
 hosted-secrets:
 	$(PY) hosted-secrets

@@ -22,6 +22,7 @@ from dispute_agent.kernel.domain.enums import MessageKind
 from dispute_agent.kernel.domain.errors import (
     AmbiguousOutcome,
     AuthPortError,
+    ConfigError,
     ExternalNotFound,
     PermanentPortError,
     TransientPortError,
@@ -464,3 +465,41 @@ class TestAuth:
         assert json.loads(store.value or "{}") == {"refresh_token": "1//new"}
         assert seen[0]["grant_type"] == "authorization_code" and seen[0]["code"] == "abc"
         assert len(seen[0]["code_verifier"]) >= 43
+
+
+class TestTheTokenCacheIsEncryptedOrAbsent:
+    """T22 (ADR 0038): the refresh token is kept in an encrypted store, or nowhere. No keystore
+    on the machine means a plain refusal, never a plain-text file."""
+
+    def test_no_plain_text_fallback_is_taken(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def no_keystore(path: str) -> Any:
+            raise RuntimeError("no platform keystore")
+
+        monkeypatch.setattr("msal_extensions.build_encrypted_persistence", no_keystore)
+        cache = tmp_path / "gmail_token.bin"
+        auth = GmailAuth(client_id="client", client_secret="secret", cache_path=str(cache))
+        with pytest.raises(ConfigError, match="plain-text"):
+            auth._save_refresh("a-refresh-token")
+        assert not cache.exists()
+
+    def test_the_refresh_token_goes_only_to_the_encrypted_store(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        saved: list[tuple[str, str]] = []
+
+        class Encrypted:
+            def __init__(self, path: str) -> None:
+                self.path = path
+
+            def save(self, value: str) -> None:
+                saved.append((self.path, value))
+
+        monkeypatch.setattr("msal_extensions.build_encrypted_persistence", Encrypted)
+        cache = tmp_path / "gmail_token.bin"
+        GmailAuth(client_id="client", client_secret="secret", cache_path=str(cache))._save_refresh(
+            "r1"
+        )
+        assert saved == [(str(cache), json.dumps({"refresh_token": "r1"}))]
+        assert not cache.exists()  # nothing written by us in the clear

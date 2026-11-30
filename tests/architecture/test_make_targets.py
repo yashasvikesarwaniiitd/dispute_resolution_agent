@@ -23,7 +23,7 @@ REQUIRED = [
     "typecheck",
     "arch",
     "run-api",
-    "run-approvals",
+    "run-web",
     "demo",
     "eval",
 ]

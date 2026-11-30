@@ -172,18 +172,6 @@ def reason(code: ReviewCode) -> str:
     return REASON.get(code, words(code.value).capitalize())
 
 
-def rule_words(rationale: str) -> tuple[str, str]:
-    """A rules-engine rationale ("B5: the round contains ...") as (words, code). The words are
-    the plain sentence for the row; anything else is returned as recorded, with no code."""
-    code, _, rest = rationale.partition(":")
-    code = code.strip()
-    if code == "B5" and rest:
-        return _b5(rationale), code
-    if code in RULE and rest:
-        return RULE[code], code
-    return rationale, ""
-
-
 #: B5 fires for three different things; one sentence for all three told a reviewer the photo
 #: was the reason when the seller had replied (found on the Review card, ADR 0054).
 _B5_BY_CAUSE = (
@@ -246,7 +234,6 @@ __all__ = [
     "local",
     "money",
     "reason",
-    "rule_words",
     "state",
     "when",
     "words",

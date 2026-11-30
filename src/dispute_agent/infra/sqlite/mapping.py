@@ -12,7 +12,6 @@ it gets here, and a float never reaches this module at all.
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime
 from typing import Any
 
@@ -224,8 +223,3 @@ def _coerce_event_type(value: str) -> Any:
         return InboundEventType(value)
     except ValueError:
         return InternalEventType(value)
-
-
-def json_text(value: Any) -> str:
-    """For the JSON columns that are not a model (results, signals, payloads)."""
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)

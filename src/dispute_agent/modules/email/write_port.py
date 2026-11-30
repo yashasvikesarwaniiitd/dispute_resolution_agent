@@ -14,17 +14,30 @@ whoever reads the queue to ignore it.
 
 from __future__ import annotations
 
+import re
+import unicodedata
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from dispute_agent.kernel.domain.external import OutboundMessage
-from dispute_agent.modules.email.outlook_graph.channel import normalise
 
 if TYPE_CHECKING:
     from dispute_agent.kernel.domain.actions import MessagePayload
     from dispute_agent.kernel.domain.external import MessageSnapshot, SendReceipt
     from dispute_agent.kernel.domain.ids import CaseId, IdempotencyKey
     from dispute_agent.kernel.ports import MessageChannel
+
+
+def normalise(text: str) -> str:
+    """integrations.md section 1.4. Both sides of the hash comparison use this.
+
+    A mail API does not promise a body round-trips byte for byte, and HTML wrapping happens,
+    so comparing raw text would fail verification on messages that are perfectly correct.
+    What stays exact is the subject, the recipients and the key.
+    """
+    text = unicodedata.normalize("NFC", text).replace("\r\n", "\n").replace("\r", "\n")
+    lines = [line.rstrip() for line in text.split("\n")]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
 @dataclass(frozen=True)

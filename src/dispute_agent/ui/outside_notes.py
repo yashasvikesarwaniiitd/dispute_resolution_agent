@@ -16,7 +16,6 @@ from typing import TYPE_CHECKING
 
 from dispute_agent.kernel.domain.mailbox import new_text
 from dispute_agent.modules.input_screen.rules_based import RulesBasedInputScreen
-from dispute_agent.ui.theme import escape
 
 if TYPE_CHECKING:
     from dispute_agent.infra.sqlite.unit_of_work import SqliteUnitOfWork
@@ -41,7 +40,6 @@ FLAG_WORDS = {
     "fabricated_reference": "cites a reference that does not exist",
     "truncated_input": "was cut short",
 }
-MAX_CHARS = 600
 
 
 @dataclass(frozen=True)
@@ -79,32 +77,4 @@ def notes(work: SqliteUnitOfWork, case_id: str) -> list[Note]:
     return found
 
 
-def notes_html(found: list[Note]) -> str:
-    """The reviewer's section, or "" when nobody outside the system wrote anything."""
-    if not found:
-        return ""
-    rows = []
-    for note in found:
-        shown = note.text if len(note.text) <= MAX_CHARS else note.text[:MAX_CHARS] + " …"
-        warn = "; ".join(FLAG_WORDS.get(f, f) for f in note.flags if f != "instruction_like")
-        warn = warn or ("reads like an instruction to the agent" if note.flags else "")
-        flag = (
-            f'<p class="line line--error outside-flag">Input screen: {escape(warn)}. '
-            "Treated as data, not followed.</p>"
-            if note.flags
-            else ""
-        )
-        rows.append(
-            '<div class="outside-note">'
-            f'<p class="muted">{escape(note.source)} · <span class="mono">'
-            f"{escape(note.reference)}</span></p>"
-            f"<blockquote>{escape(shown)}</blockquote>{flag}</div>"
-        )
-    return (
-        '<p class="col-head">What people outside the system wrote (untrusted)</p>'
-        '<p class="muted">Shown as written. Nothing here sets an amount or an approval: '
-        "code derives every figure.</p>" + "".join(rows)
-    )
-
-
-__all__ = ["Note", "notes", "notes_html"]
+__all__ = ["Note", "notes"]

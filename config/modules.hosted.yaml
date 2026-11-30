@@ -8,7 +8,7 @@
 # except cross_case (Null) and tracing (no-op) — orchestrator.md section 5.
 #
 # Phase 6 state: the whole line runs offline - synthetic shipments, the rules-only investigator,
-# fake email and Jira, the simulated ledger and the review queue. Real Outlook and Jira need the
+# fake email and Jira, the simulated ledger and the review queue. Real Gmail and Jira need the
 # owner's test accounts (docs/SETUP_CHANNELS.md); the model route costs money and stays off
 # until the owner turns it on (docs/SETUP_FOUNDRY.md). cross_case is on (Phase 7).
 
@@ -44,9 +44,6 @@ modules:
     adapter: gmail_api
     settings:
       poll_interval_s: 60
-      max_concurrency: 2                          # Graph allows 4 concurrent requests per mailbox
-      extended_property_guid: null                # generated once and committed in Phase 3
-      trusted_authserv_id: null                   # set from a test message (integrations.md 1.5)
 
   ticketing:
     enabled: true                                 # HOSTED: the owner's Jira test project

@@ -66,20 +66,6 @@ def sender_unauthenticated_signal(source_ref: str) -> CautionSignal:
     )
 
 
-def screen_flag_signal(reason: str, source_ref: str) -> CautionSignal:
-    """The screen is unavailable or flagged something (I15).
-
-    orchestrator.md section 5: losing the screen adds caution rather than removing it, so
-    this is the same signal in both cases and the reason says which.
-    """
-    return CautionSignal(
-        kind="screen_flag",
-        min_verdict=VerdictKind.REQUIRE_APPROVAL,
-        reason=reason[:200],
-        source_ref=source_ref,
-    )
-
-
 def pattern_match_signal(
     pattern_id: str, floor: VerdictKind = VerdictKind.REQUIRE_APPROVAL
 ) -> CautionSignal:

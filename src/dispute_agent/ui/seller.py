@@ -332,8 +332,6 @@ def latest_ticket_for(shipment: Shipment, mine: Iterable[Ticket]) -> Ticket | No
 
 #: The longest note a seller may add; the same cap as `api/events.NOTE_CHARS` (ADR 0070).
 NOTE_CHARS = 1000
-NOTE_LABEL = "Note for the agent (optional)"
-NOTE_HINT = "Anything the agent should know, e.g. the box you packed it in, or what was inside."
 
 
 def dispute_body(
@@ -390,8 +388,6 @@ def raise_ticket(
 
 __all__ = [
     "NOTE_CHARS",
-    "NOTE_HINT",
-    "NOTE_LABEL",
     "Raised",
     "Shipment",
     "Ticket",

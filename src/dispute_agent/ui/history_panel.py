@@ -14,7 +14,6 @@ from __future__ import annotations
 from typing import Any
 
 from dispute_agent.modules.evidence.synthetic_shipments.catalogue import catalogue
-from dispute_agent.ui.theme import escape
 
 TIMES = chr(0xD7)
 
@@ -62,44 +61,4 @@ def _sides(shape: dict[str, Any] | None) -> str:
     return f" {TIMES} ".join(shape["sides_cm"]) + f" cm, {shape['grams']} g"
 
 
-def panel_html(comparison: dict[str, Any] | None) -> str:
-    """The panel as HTML, or "" when this shipment has no comparison (named fixtures)."""
-    if not comparison:
-        return ""
-    title = "Compared with this seller's past shipments"
-    rows = ""
-    if comparison.get("typical"):
-        low, high = (comparison.get("range") or {}).get("volume_cm3", ["-", "-"])
-        rows = (
-            '<table class="calc hist"><tbody>'
-            f'<tr><th scope="row">This parcel</th><td>{escape(_sides(comparison.get("current")))}</td></tr>'
-            f'<tr><th scope="row">Usual (median)</th><td>{escape(_sides(comparison.get("typical")))}</td></tr>'
-            f'<tr><th scope="row">Usual volume range</th><td>{escape(low)}-{escape(high)} cm³</td></tr>'
-            f'<tr><th scope="row">Past shipments compared</th><td>{escape(comparison.get("references", 0))}</td></tr>'
-            "</tbody></table>"
-        )
-    excluded = comparison.get("excluded") or {}
-    reasons = {
-        "disputed": "under dispute",
-        "corrected": "re-measured by the hub",
-        "measured_later": "measured later",
-        "incomplete": "incomplete",
-    }
-    left_out = ", ".join(f"{n} {reasons.get(k, k)}" for k, n in sorted(excluded.items()))
-    outliers = comparison.get("outlier_refs") or []
-    notes = []
-    if left_out:
-        notes.append(f"Left out: {left_out}.")
-    if outliers:
-        notes.append(f"Unusual past readings kept out of the range: {', '.join(outliers)}.")
-    refs = comparison.get("reference_refs") or []
-    based = f"Based on: {', '.join(refs)}." if refs else ""
-    small = "".join(f'<p class="muted hist-note">{escape(n)}</p>' for n in [*notes, based] if n)
-    return (
-        f'<div class="hist-panel"><p class="calc-title">{escape(title)}</p>'
-        f'<p class="calc-verdict">{escape(headline(comparison))}</p>'
-        f"{rows}{small}</div>"
-    )
-
-
-__all__ = ["comparison_for", "headline", "owner_name", "panel_html"]
+__all__ = ["comparison_for", "headline", "owner_name"]

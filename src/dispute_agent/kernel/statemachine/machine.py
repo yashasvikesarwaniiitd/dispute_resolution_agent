@@ -89,10 +89,6 @@ class Reaction:
             return ""
         return self.primary.split("(", 1)[1].rstrip(")")
 
-    @property
-    def is_terminalish(self) -> bool:
-        return self.kind in (REACTION_ABSORB, REACTION_IGNORE)
-
 
 @dataclass(frozen=True)
 class Applied:

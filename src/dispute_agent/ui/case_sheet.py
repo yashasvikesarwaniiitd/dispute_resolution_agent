@@ -348,20 +348,6 @@ def build(work: Any, case: Case) -> Sheet:  # Any: a unit of work (reader)
 # -- markup (every value escaped) ---------------------------------------------------------------
 
 
-def task_html(sheet: Sheet) -> str:
-    checks = "".join(f"<li>{escape(c)}</li>" for c in sheet.checks)
-    refused = (
-        '<div class="integrity" role="alert"><p><strong>Your last decision was not carried '
-        f"out.</strong> {escape(sheet.refused)}. Choose another, or take the case over.</p></div>"
-        if sheet.refused
-        else ""
-    )
-    return (
-        f'{refused}<h3>Your task</h3><p class="reason">{escape(sheet.task)}</p>'
-        f'<h4>What to check</h4><ol class="checks">{checks}</ol>'
-    )
-
-
 def came_back_html(sheet: Sheet) -> str:
     """What came back from the hub and the seller, newest first; empty when nothing did."""
     if not sheet.came_back:
@@ -404,6 +390,5 @@ __all__ = [
     "facts_html",
     "last_refusal",
     "task_for",
-    "task_html",
     "verdicts",
 ]

@@ -117,20 +117,6 @@ class SqliteMessageStore:
         ).mappings()
         return [_to_message(row) for row in rows]
 
-    def in_round(self, case_id: CaseId, gather_round: int) -> Sequence[InboundMessage]:
-        rows = self._conn.execute(
-            select(messages)
-            .where(
-                and_(
-                    messages.c.case_id == str(case_id),
-                    messages.c.direction == "IN",
-                    messages.c.interpreted_round == gather_round,
-                )
-            )
-            .order_by(messages.c.at.asc())
-        ).mappings()
-        return [_to_message(row) for row in rows]
-
     def mark_interpreted(self, message_id: str, gather_round: int) -> None:
         self._conn.execute(
             update(messages)

@@ -83,10 +83,6 @@ class PolicyEngine:
                 "would not look like a failure, which is exactly why it is checked here"
             )
 
-    @property
-    def rule_ids(self) -> tuple[str, ...]:
-        return tuple(getattr(rule, "rule_id", "") for rule in self._rules)
-
     def evaluate(self, ctx: PolicyContext) -> PolicyVerdict:
         """Run every rule, take the strictest answer, and record all of them.
 

@@ -1,6 +1,6 @@
 """`make gmail-login`: sign in once, in the browser (ADR 0038).
 
-A separate command, like `make email-login` for Outlook: the sign-in needs a person at a
+A separate command, as the retired Outlook sign-in was: the sign-in needs a person at a
 browser, so the unattended path never starts one. It raises `reauth_required` and stops, and
 this is what the owner runs in response. While the Google app is in "Testing" status the
 sign-in lasts 7 days.

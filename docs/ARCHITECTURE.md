@@ -2,7 +2,7 @@
 
 ## 1. Style: ports and adapters
 
-A **port** is a socket: a small interface the kernel owns, such as "send a message" or "create a ticket". An **adapter** is a plug: Outlook is one adapter for the message socket, an in-memory fake is another. The kernel only knows sockets, so any adapter can be swapped, switched off or added without editing the kernel.
+A **port** is a socket: a small interface the kernel owns, such as "send a message" or "create a ticket". An **adapter** is a plug: Gmail is one adapter for the message socket, an in-memory fake is another. The kernel only knows sockets, so any adapter can be swapped, switched off or added without editing the kernel.
 
 ## 2. Layers and the dependency rule
 
@@ -79,7 +79,7 @@ weight-dispute-agent/
       reasoning/     rules_only/  llm/
       input_screen/  rules_based/  foundry_guardrails/
       tracing/       noop/  otel_foundry/
-      email/         fake/  outlook_graph/
+      email/         fake/  gmail_api/
       ticketing/     fake/  jira_cloud/
       ledger/        simulated/
       approvals/     store_backed/  streamlit_ui/
@@ -161,7 +161,7 @@ modules:
   reasoning:   {enabled: true,  adapter: rules_only}        # llm from Phase 4; depends_on model_gateway
   input_screen: {enabled: true,  adapter: rules_based}      # foundry_guardrails from Phase 4b
   tracing:     {enabled: true,  adapter: noop}              # otel_foundry from Phase 4b
-  email:       {enabled: true,  adapter: outlook_graph}     # fake in tests
+  email:       {enabled: true,  adapter: gmail_api}         # fake in tests
   ticketing:   {enabled: true,  adapter: jira_cloud}
   ledger:      {enabled: false, adapter: simulated}         # on from Phase 5
   approvals:   {enabled: true,  adapter: store_backed}      # message review from Phase 3; credits from Phase 5

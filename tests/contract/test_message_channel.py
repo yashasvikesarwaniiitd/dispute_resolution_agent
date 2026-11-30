@@ -95,8 +95,8 @@ class FakeChannelHarness:
         return cast("int", channel.sent_count())
 
 
-class OutlookHarness:
-    """The real adapter against the owner's pilot mailbox.
+class GmailHarness:
+    """The Gmail adapter against the owner's pilot Gmail (ADR 0038).
 
     Runs only under `make test-integration`, and only when the credentials exist. The three
     conditions it cannot arrange are honest refusals rather than quiet passes: there is no
@@ -104,44 +104,6 @@ class OutlookHarness:
     a harness that faked any of them would be asserting something about a fake while
     claiming to test the real thing.
     """
-
-    name = "outlook_graph"
-
-    def channel(self, **conditions: str) -> Any:
-        if conditions:
-            raise UnsupportedError(
-                f"a real mailbox cannot be told to {sorted(conditions.values())}"
-            )
-        from dispute_agent.infra.settings import Settings
-        from dispute_agent.modules.email.outlook_graph.auth import GraphAuth
-        from dispute_agent.modules.email.outlook_graph.channel import OutlookGraphChannel
-
-        settings = Settings()
-        if not settings.graph_client_id or not settings.test_seller_email:
-            raise UnsupportedError(
-                "GRAPH_CLIENT_ID and TEST_SELLER_EMAIL are not set; see docs/SETUP_CHANNELS.md"
-            )
-        auth = GraphAuth(
-            client_id=settings.graph_client_id,
-            authority=settings.graph_authority,
-            cache_path=settings.graph_token_cache_path,
-        )
-        if not auth.signed_in():
-            raise UnsupportedError("not signed in; run `make email-login`")
-        return OutlookGraphChannel(auth=auth, timeout_s=settings.http_timeout_s)
-
-    def deliver(self, channel: Any, message: InboundMessage) -> None:
-        raise UnsupportedError("a reply has to be sent by a person, not injected")
-
-    def at(self, channel: Any, moment: datetime) -> None:
-        raise UnsupportedError("a real mailbox has its own clock")
-
-    def sent_count(self, channel: Any) -> int:
-        raise UnsupportedError("counting Sent Items would depend on the mailbox history")
-
-
-class GmailHarness(OutlookHarness):
-    """The Gmail adapter against the owner's pilot Gmail (ADR 0038). Same honest refusals."""
 
     name = "gmail_api"
 
@@ -172,10 +134,18 @@ class GmailHarness(OutlookHarness):
             auth=auth, mailbox=settings.gmail_mailbox, timeout_s=settings.http_timeout_s
         )
 
+    def deliver(self, channel: Any, message: InboundMessage) -> None:
+        raise UnsupportedError("a reply has to be sent by a person, not injected")
+
+    def at(self, channel: Any, moment: datetime) -> None:
+        raise UnsupportedError("a real mailbox has its own clock")
+
+    def sent_count(self, channel: Any) -> int:
+        raise UnsupportedError("counting Sent Items would depend on the mailbox history")
+
 
 ADAPTERS = [
     ready("fake", FakeChannelHarness),
-    ready("outlook_graph", OutlookHarness, integration=True),
     ready("gmail_api", GmailHarness, integration=True),
 ]
 

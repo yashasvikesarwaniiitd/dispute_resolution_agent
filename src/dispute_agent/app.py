@@ -246,7 +246,7 @@ def _build_gmail(settings: Settings | None) -> MessageChannel:
         store=SecretRefreshStore(refresh.get_secret_value()) if refresh else None,
     )
     # Not signed in still builds: sends then fail as reauth_required and cases reach a person,
-    # exactly as config.md describes for outlook_graph. `make gmail-login` fixes it.
+    # as config.md describes for a real mail adapter. `make gmail-login` fixes it.
     return GmailChannel(
         auth=auth, mailbox=settings.gmail_mailbox, timeout_s=settings.http_timeout_s
     )

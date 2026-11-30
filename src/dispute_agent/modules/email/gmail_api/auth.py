@@ -6,7 +6,7 @@ the browser opens Google's consent page, Google redirects to a one-shot listener
 (S256). The copy-paste ("out of band") flow is retired, and the device flow does not allow
 Gmail scopes, so this is the only route.
 
-The same three decisions as the Outlook adapter (`outlook_graph/auth.py`):
+The same three decisions as the retired Outlook adapter (ADR 0023, removed by ADR 0083):
 
 **Encrypted or nothing.** The refresh token is stored with `msal-extensions`' encrypted
 persistence (DPAPI on Windows). It does not fall back to plain text.

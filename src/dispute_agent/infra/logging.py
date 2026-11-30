@@ -106,10 +106,6 @@ class Redactor:
     ) -> MutableMapping[str, Any]:
         return self._mapping(event_dict, depth=0)
 
-    def redact_text(self, value: str, key: str = "") -> str:
-        """Public so a test — and the Phase 4 sentinel scan — can use the same code path."""
-        return self._string(value, key)
-
     def _mapping(self, source: Mapping[str, Any], depth: int) -> dict[str, Any]:
         out: dict[str, Any] = {}
         for key, value in source.items():

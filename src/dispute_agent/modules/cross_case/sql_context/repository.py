@@ -170,19 +170,6 @@ class PatternRepository:
                 for r in conn.execute(query)
             ]
 
-    def case_row(self, case_id: str) -> CaseRow | None:
-        with self._engine.connect() as conn:
-            r = conn.execute(
-                select(
-                    cases.c.id,
-                    cases.c.shipment_ref,
-                    cases.c.claim_ref,
-                    cases.c.seller_ref,
-                    cases.c.opened_at,
-                ).where(cases.c.id == case_id)
-            ).first()
-        return None if r is None else CaseRow(r[0], r[1], r[2], r[3], from_iso(r[4]))
-
     def outcomes(self) -> list[tuple[str, str, bool]]:
         """(case_id, state, resolved) for every observed outcome."""
         with self._engine.connect() as conn:
